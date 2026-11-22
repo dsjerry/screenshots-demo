@@ -2,6 +2,7 @@ import { createToolbar, drawShape, Editor } from 'electron-snip/annotations';
 import type { ToolbarAction } from 'electron-snip/annotations';
 import 'electron-snip/annotations.css';
 import { toClamped } from 'electron-snip/utils';
+import { buildMp4 } from 'electron-snip/record/mp4';
 import { encodeGif } from '../shared/gif';
 import { dedupeFrames, quantize } from './quantize';
 import type {
@@ -38,8 +39,9 @@ import './record.css';
  * 两个窗口都开了 `setContentProtection`，因此**不会**出现在自己的录像里 ——
  * 这也是控件能与录制区域重叠的前提。
  *
- * 编码队列：主进程按固定帧率推 RGBA 帧，这里按到达顺序收着。首版产物是
- * PNG 序列（屏幕帧 + 当时生效的标注）；GIF / MP4 编码器接上后只需替换 `encode()`。
+ * 编码队列：主进程按固定帧率推 RGBA 帧，这里按到达顺序收着。导出时按格式分流：
+ * GIF（本地 encodeGif）、MP4（electron-snip/record/mp4 的 buildMp4）、PNG 序列
+ * （`encode()`，屏幕帧 + 当时生效的标注；也是编码器不可用时的无损兜底）。
  */
 
 const ROLE: 'bar' | 'ink' | 'toolbar' =
@@ -388,11 +390,11 @@ function startBar(): void {
   };
 
   /**
-   * 首版编码：每帧逐张编成 PNG 交给主进程落盘。
+   * PNG 序列编码：每帧逐张编成 PNG 交给主进程落盘（写 frames.json 清单）。
    *
-   * 不是最终产物形态 —— GIF / MP4 编码器接上后替换这里。保留这条路径一是
-   * 立刻能验证「帧序列 + 标注时间轴」整条链路，二是编码器在某平台不可用
-   * 时它就是兜底（无损、零编码器依赖）。
+   * GIF / MP4 已各自接入（encodeGifBytes / encodeMp4Bytes）；这条路径保留，
+   * 一是完整无损、任何环境都可用，二是「帧序列 + 标注时间轴」的原始形态
+   * 方便逐帧排查合成问题。
    */
   const encode = async (): Promise<Uint8Array[]> => {
     if (queue.length === 0) throw new Error('没有采集到任何帧');
@@ -460,6 +462,48 @@ function startBar(): void {
     return new Uint8Array(gif.buffer, gif.byteOffset, gif.byteLength);
   };
 
+  /**
+   * 把队列里的帧编成 MP4（编码器来自 electron-snip/record/mp4）。
+   *
+   * 与 GIF 同一预处理：每帧叠上「那一刻已生效的标注」再交给编码器 —— 但不
+   * 合并相同帧（H.264 帧间压缩本来就几乎不占体积，合并只会让时间戳跳变）。
+   */
+  const encodeMp4Bytes = async (): Promise<Uint8Array> => {
+    if (queue.length === 0) throw new Error('没有采集到任何帧');
+    const timeline = await window.api.recorder.timeline();
+    if (!timeline) throw new Error('录制会话已结束，无法导出');
+    const snapshots = timeline.snapshots;
+    const scale = timeline.region.width > 0 ? queue[0].width / timeline.region.width : 1;
+    const width = queue[0].width;
+    const height = queue[0].height;
+
+    const frames: { pixels: Uint8ClampedArray<ArrayBuffer>; at: number }[] = [];
+    let si = -1;
+    for (let i = 0; i < queue.length; i++) {
+      const frame = queue[i];
+      while (si + 1 < snapshots.length && snapshots[si + 1].at <= frame.at) si += 1;
+      const shapes = si >= 0 ? snapshots[si].shapes : [];
+      const canvas = frameCanvas(frame, shapes, scale);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('无法读取画布像素');
+      frames.push({
+        pixels: toClamped(new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer)),
+        at: frame.at,
+      });
+      if (i % 10 === 0) {
+        hintEl.textContent = `正在渲染帧（${i + 1}/${queue.length}）…`;
+        // 与 GIF 同一理由：渲染 + 编码是 CPU 活，让出一拍保住控制条的计时显示
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    hintEl.textContent = '正在编码 MP4…';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 最后一帧的显示时长沿用 GIF 的口径：平均帧间隔
+    const endAt = frames[frames.length - 1].at + 100;
+    return await buildMp4(width, height, frames, endAt);
+  };
+
   let exporting = false;
 
   const exportRecording = async (kind: 'copy' | 'save'): Promise<void> => {
@@ -473,7 +517,9 @@ function startBar(): void {
       const res =
         format === 'gif'
           ? await window.api.recorder.export({ kind, format, data: await encodeGifBytes() })
-          : await window.api.recorder.export({ kind, format: 'png-sequence', files: await encode() });
+          : format === 'mp4'
+            ? await window.api.recorder.export({ kind, format, data: await encodeMp4Bytes() })
+            : await window.api.recorder.export({ kind, format: 'png-sequence', files: await encode() });
       if (res.canceled) {
         // 用户自己取消了保存对话框：不是错误，别用红字式的口吻
         resultInfoEl.textContent = '已取消，录像仍保留在内存里';
@@ -499,10 +545,7 @@ function startBar(): void {
   closeBtn.addEventListener('click', () => void act({ kind: 'cancel' }));
 
   formatSelect.addEventListener('change', () => {
-    const value = formatSelect.value as RecordFormat;
-    // MP4 编码器尚未接入：置灰选项在 HTML 里，这里只兜底提示
-    if (value === 'mp4') hintEl.textContent = 'MP4 编码器尚未接入，本次改为导出 GIF';
-    void window.api.recorder.format({ format: value });
+    void window.api.recorder.format({ format: formatSelect.value as RecordFormat });
   });
 
   renderStatus();
