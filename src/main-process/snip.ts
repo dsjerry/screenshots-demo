@@ -132,8 +132,9 @@ function runScroll(ctx: SnipActionContext): void {
     return;
   }
   scrollSourceApp = ctx.sourceApp;
-  ctx.hideOverlays();
-  if (!startScrollCapture(pick.shot, pick.region, scrollConfig())) {
+  // 遮罩**先不收**：长图的轮廓窗（选区框）显示出来之后再收 —— 两者边框样式
+  // 一致，无缝接力；先收遮罩的话中间会有几十毫秒空档，看起来就是“选区跳了一下”。
+  if (!startScrollCapture(pick.shot, pick.region, { ...scrollConfig(), onOutlineReady: () => ctx.hideOverlays() })) {
     console.warn('[scroll] 启动失败（可能已在滚动中）');
   }
 }
