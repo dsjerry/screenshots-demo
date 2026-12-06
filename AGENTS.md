@@ -23,19 +23,31 @@
 # 项目速览
 
 Electron + TypeScript + Vite（Forge 插件）的跨屏截图工具，托盘常驻、多窗口架构：
-一个 preload + 五个渲染入口 —— `main`（HUD 控制面板）/ `overlay`（每屏一个截图遮罩）/ `pin`（贴图）/
-`history`（历史窗口）。标注引擎（`src/annotations/`）在遮罩 / 贴图间复用；
-类型与 IPC 通道契约集中在 `src/shared/`。
+一个 preload + **三个**渲染入口 —— `main`（HUD 控制面板）/ `record`（录制控制条 + 标注层）/
+`history`（历史窗口）。截图 / 遮罩 / 贴图 / 长图 / OCR 的实现已抽到独立包
+**[electron-snip](https://github.com/dsjerry/electron-snip)**（本仓库以 `github:dsjerry/electron-snip`
+依赖并锁到具体 commit），应用侧只做适配：把长图 / OCR 注册成它的动作、把导出结果交给宿主策略。
+标注引擎（electron-snip/annotations）在遮罩 / 贴图 / 长图 / 录制间复用；
+应用自己的类型与 IPC 通道契约集中在 `src/shared/`（截图 / 贴图 / 长图的通道在包侧，`snip:` 前缀）。
 深度文档在 `docs/`（`architecture.md` / `electron-api.md` / `macos-permission.md`），改动前先查对应篇目。
+
+## electron-snip 的改动流程
+
+截图 / 长图 / 遮罩 / 贴图的逻辑**不在本仓库**：先在 electron-snip 仓库改 → 提交并推送 →
+回本仓库把 `package-lock.json` 里的 `electron-snip.git#<sha>` 换成新 commit（`package.json` 的
+`allowScripts` 同名键一并换）→ `npm install` → typecheck / package。
+**两边版本必须一致**：源码用新 API 而 `node_modules` 里是旧包，运行时会静默坏掉
+（例：宿主传了 `ScrollConfig.onOutlineReady`，旧包不认识 → 遮罩永远不收 → 长图像“用不了”）。
+长图的拼接 / 探针 / 固定列检测 / 自动滚动节奏都在包侧（`src/scroll/`、`src/renderer/scroll/`）。
 
 # 不变量（违反即出 bug，改动前先读）
 
-- **抓屏时序**：`desktopCapturer` 抓屏必须发生在自家窗口隐藏之后、遮罩窗口显示之前 —— 顺序错了要么把自己截进去、要么抓到半透明残影（macOS 移除窗口还有淡出动画）。
-- **内容保护**：遮罩、HUD 面板、点击盾一律 `setContentProtection(true)`，永不进任何截图（含第三方截图工具）。
+- **抓屏时序**：`desktopCapturer` 抓屏必须发生在自家窗口隐藏之后、遮罩窗口显示之前 —— 顺序错了要么把自己截进去、要么抓到半透明残影（macOS 移除窗口还有淡出动画）。遮罩由 electron-snip 创建，包内已保证这个顺序 ✓
+- **内容保护**：HUD 面板、点击盾一律 `setContentProtection(true)`，永不进任何截图（含第三方截图工具）；包内的遮罩 / 贴图 / 长图控制条同样已内置 ✓
 - **mac 窗口几何**：全屏遮罩必须 `enableLargerThanScreen: true` —— 否则 AppKit 在窗口首次上屏时把它钳进工作区（菜单栏以下），菜单栏区域无法框选（`docs/macos-permission.md` 有 CGWindowList 探针排查法）。
 - **mac 权限归属**：dev 模式的屏幕录制权限归属「启动应用的终端」（responsible process），不是 Electron 二进制 —— 排障先看进程树顶端，详见 `docs/macos-permission.md`。
 - **玻璃材质互斥**：mac 的 `electron-liquid-glass`（原生 `NSGlassEffectView`）与 `vibrancy` 不能同时启用；`transparent: true` 的窗口 `backgroundColor` 必须全透明、CSS 页面背景必须半透明，否则玻璃不可见。
-- **IPC 三处同步**：新增通道 = `shared/channels.ts` + `preload.ts` + `global.d.ts` 三处一致，改完必跑 typecheck。
+- **IPC 三处同步**：新增**应用自己的**通道 = `shared/channels.ts` + `preload.ts` + `global.d.ts` 三处一致，改完必跑 typecheck；截图 / 贴图 / 长图的通道由 electron-snip 拥有（`snip:` 前缀），两边同名会撞车 —— 宿主只碰自己的通道
 - **主窗口 HUD 语义**：启动不显示；托盘左键开关、点击面板外收起（点击盾实现）、Esc 收起。收起路径全部汇入 `hideMainWindow`，改动收起逻辑时三条都要过一遍。
 
 # 常用脚本

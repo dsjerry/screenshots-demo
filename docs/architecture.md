@@ -1,77 +1,83 @@
 # 架构与调用逻辑
 
-本文说明一次截图从触发到结束，主进程与三个 renderer 之间的调用关系。
+本文说明一次截图从触发到结束，主进程与渲染进程之间的调用关系。
+
+> **截图 / 遮罩 / 贴图 / 长图 / OCR 的实现已抽到独立包 [electron-snip](https://github.com/dsjerry/electron-snip)**（本仓库以 `github:dsjerry/electron-snip` 依赖并锁到具体 commit）。
+> 本文讲的是**本仓库**（应用侧）与包的分工；遮罩 / 贴图 / 长图控制条等窗口由包创建，
+> 它们的对内通道在包侧（`snip:` 前缀），本文只描述应用侧怎么跟包打交道。
+> 改截图 / 长图逻辑 → 先改包 → 推包 → 回本仓库换锁（详见 AGENTS.md 的「electron-snip 的改动流程」）。
 
 ## 文件结构
 
 ```
 src/
   main.ts                主进程入口：主窗口、托盘、全局快捷键
-  preload.ts             contextBridge，三个窗口共用同一份
+  preload.ts             contextBridge，HUD / 录制 / 历史三个窗口共用同一份
   global.d.ts            window.api 类型
   shared/
-    channels.ts          IPC 通道名唯一来源（不写字符串字面量）
-    types.ts             Rect / DisplayShot / Shape / 各类 payload
-    pin-layout.ts        贴图窗口的阴影留白上限 / 最小尺寸（主进程与渲染进程共用）
+    channels.ts          应用自己的 IPC 通道名唯一来源（不写字符串字面量）
+    types.ts             Rect / Shape / 各类 payload
     api.ts               ScreenshotsApi，preload 与渲染进程共用
-    bytes.ts             Uint8Array → Blob
-    stitch.ts            跨屏拼接（遮罩与贴图共用）
-    selection.ts         选区 8 向手柄几何（主进程判定 + 遮罩绘制/光标共用）
   main-process/
-    capture.ts           抓屏：按目标尺寸分组取源，回读实际尺寸算比例（可只抓指定屏）
-    snip-session.ts      选区状态机：遮罩生命周期、选区、确认/取消
-    overlay-window.ts    遮罩窗口（每屏一个，按 displayId 缓存复用）
-    pin-window.ts        贴图窗口（透明 + 关闭）、复制、保存
-    ipc.ts               ipcMain 注册
+    snip.ts              与 electron-snip 的对接：初始化 snipper、注册长图 / OCR 动作、
+                          处理导出结果（复制 / 存盘 / 转贴图）
+    ipc.ts               ipcMain 注册（应用自己的通道）
+    export.ts            复制到剪贴板 / 存盘（宿主策略）
+    record-capture.ts    录制：抓帧节奏、裁剪、时间轴
+    history.ts           截图历史
+    settings.ts          设置持久化
     tray.ts              托盘
     renderer-log.ts      渲染进程 console 转发到主进程
-  annotations/           标注引擎（遮罩在用；钉住后是只读贴图）
-    editor.ts            标注编辑器：历史、选中/调整、指针、文字
-    shapes.ts            各图形绘制 + 马赛克 + 命中检测 + 包围盒/手柄
-    toolbar.ts / .css    工具条（动作组由宿主注入）
-  overlay/
-    overlay.ts / draw.ts 遮罩渲染：截图 + 遮罩 + 选框/手柄 + 浮动工具条 + 放大镜
-  pin/
-    pin.ts               贴图入口：拼图 + 烘标注 + 关闭按钮 + 快捷键
-    pin.css              透明窗口 / 阴影留白定位 / 关闭按钮
-index.html               renderer 入口：主窗口
-overlay.html             renderer 入口：遮罩
-pin.html                 renderer 入口：钉图
+  record/                录制控制条 + 标注层 + 标注工具条（同一入口的三个角色）
+  history/               截图历史窗口
+index.html               renderer 入口：主窗口（HUD）
+record.html              renderer 入口：录制
+history.html             renderer 入口：历史
 ```
+
+包内（electron-snip）承担：遮罩 / 贴图 / 长图控制条与���图、标注引擎、跨屏拼接、
+选区状态机、OCR、滚动拼接与固定列检测。
 
 ## 窗口与进程
 
-主进程 + 三个 renderer，共用同一份 preload：
+主进程 + 三个应用侧 renderer，共用同一份 preload；截图相关的窗口由 electron-snip 创建：
 
 ```mermaid
 flowchart LR
     subgraph main["主进程"]
         MW["主窗口<br/>index.html"]
         TR["托盘 Tray / Menu"]
-        SN["snip-session<br/>选区状态机"]
+        SN["snip.ts<br/>与 electron-snip 对接"]
     end
 
-    subgraph renderers["renderer（按需存在）"]
-        O1["遮罩 · 屏 A<br/>overlay.html"]
-        O2["遮罩 · 屏 B<br/>overlay.html"]
-        PL["贴图（钉住时创建）<br/>pin.html"]
+    subgraph renderers["应用侧 renderer（按需存在）"]
+        REC["录制控制条<br/>record.html"]
+        HIS["历史窗口<br/>history.html"]
+    end
+
+    subgraph pkg["electron-snip（包侧窗口）"]
+        O1["遮罩 · 屏 A"]
+        O2["遮罩 · 屏 B"]
+        PL["贴图（钉住时创建）"]
+        SC["长图控制条 + 小地图"]
     end
 
     PRE["preload.ts<br/>contextBridge → window.api"]
 
     MW --- PRE
-    O1 --- PRE
-    O2 --- PRE
-    PL --- PRE
+    REC --- PRE
+    HIS --- PRE
     TR --> SN
     MW --> SN
     SN <--> O1
     SN <--> O2
     SN <--> PL
+    SN <--> SC
 ```
 
-- **遮罩**：每块屏一个窗口（`bounds` 严格等于 `display.bounds`），不是单窗横跨多屏 —— 混合 DPI 下单窗的 `devicePixelRatio` 语义是模糊的。
-- **贴图**：只有点「钉住」才创建，创建后按 `displayId` 之外的逻辑不再复用（每个贴图是独立窗口）。
+- **遮罩**：每块屏一个窗口（`bounds` 严格等于 `display.bounds`），不是单窗横跨多屏 —— 混合 DPI 下单窗的 `devicePixelRatio` 语义是模糊的。（包侧实现 ✓）
+- **贴图**：只有点「钉住」才创建，创建后按 `displayId` 之外的逻辑不再复用（每个贴图是独立窗口）。（包侧实现 ✓）
+- **长图控制条**：长图动作触发时由包创建，控制条里的拼接在它的渲染进程里做；应用侧只提供“结果去哪”的策略（复制 / 存盘 / 转贴图）✓
 - **托盘常驻**：主窗口 `close` 只 `hide()`，`window-all-closed` 不退出。
 
 ## 启动
@@ -81,7 +87,7 @@ flowchart TD
     A["electron-forge start（开发）<br/>打包后的 exe（发布）"] --> B["Vite 构建"]
     B --> B1["main.ts"]
     B --> B2["preload.ts"]
-    B --> B3["index / overlay / pin 三个 renderer"]
+    B --> B3["index / record / history 三个 renderer"]
 
     B1 --> C["app.whenReady()"]
     C --> D["registerIpc()<br/>ipcMain.handle × 16（共 22 个通道，6 个是主进程 send）"]
@@ -96,10 +102,13 @@ flowchart TD
 
 ## 一次截图的调用链
 
+> 下图是**包侧**（electron-snip）的流程 —— 应用侧只做两件事：调 `snipper.start()` 起会话、
+> 把长图 / OCR 注册成它的动作、把导出结果交给宿主策略。
+
 ```mermaid
 sequenceDiagram
     actor U as 用户
-    participant M as 主进程 snip-session
+    participant M as 主进程 snipper（包侧）
     participant O as 遮罩 overlay（每屏一个）
     participant P as 贴图 pin
 
@@ -152,16 +161,18 @@ stateDiagram-v2
     adjusting --> [*] : 复制·保存（先 cancelSnip）/ 取消
 ```
 
-三个阶段的 `phase` 定义在 `src/shared/types.ts` 的 `SnipPhase`；选区状态**只存在主进程**（虚拟屏 DIP 坐标，可为负），遮罩是纯投影。
+三个阶段的 `phase` 定义在 electron-snip 的 `SnipPhase`；选区状态**只存在包侧主进程**（虚拟屏 DIP 坐标，可为负），遮罩是纯投影。
 
 尚无选区时支持**窗口捕获**：主进程按 64ms 轮询 `get-windows` 的 `openWindowsSync()`（按 z 序返回全部窗口，物理像素坐标），过滤自家进程后取第一个包含光标的窗口，经 `screen.screenToDipPoint` 换算成 DIP 后以 `hoverRect` 随 `overlay:selection` 广播；遮罩画高亮框，此时单击直接把整窗采纳为选区。原生模块加载失败只记一次日志，功能降级为普通框选。
 
 ## IPC 通道方向
 
-- **主 → 渲染**（`send`）：`overlay:selection`、`overlay:teardown`、`overlay:compose`、`overlay:remoteShapes`、`overlay:remoteDraft`、`app:state`
-- **渲染 → 主**（`invoke`）：`overlay:boot`、`overlay:ready`、`overlay:input`、`overlay:tool`、`overlay:action`、`overlay:shapes`、`overlay:draft`、`overlay:inFlight`、`overlay:editState`、`overlay:focus`、`overlay:copyText`、`overlay:export`、`pin:boot`、`pin:ready`、`pin:action`、`app:startSnip`
-
-共 22 个通道（16 个 `invoke` + 6 个 `send`），全部定义在 `src/shared/channels.ts` —— 任何地方都不允许写字符串字面量。
+- **应用自己的通道**（`src/shared/channels.ts`）：
+  - 主 → 渲染（`send`）：`app:state`
+  - 渲染 → 主（`invoke`）：`app:startSnip`、`settings:*`、`history:*`、`record:*`
+- **截图 / 贴图 / 长图的通道由 electron-snip 拥有**（`snip:` 前缀，如 `snip:overlay:*` / `snip:pin:*` / `snip:scroll:*`）：
+  应用侧不直接注册这些通道，而是通过 `snipper.install(ipcMain)` / `installScroll(ipcMain)` 交给包注册；
+  两侧通道同名会撞车，宿主只碰自己的通道。
 
 ## 屏幕录制
 
