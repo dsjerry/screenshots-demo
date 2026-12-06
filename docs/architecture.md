@@ -2,7 +2,7 @@
 
 本文说明一次截图从触发到结束，主进程与渲染进程之间的调用关系。
 
-> **截图 / 遮罩 / 贴图 / 长图 / OCR 的实现已抽到独立包 [electron-snip](https://github.com/dsjerry/electron-snip)**（本仓库以 `github:dsjerry/electron-snip` 依赖并锁到具体 commit）。
+> **截图 / 遮罩 / 贴图 / 长图 / OCR 的实现已抽到独立包 [electron-snip](https://github.com/dsjerry/electron-snip)**（已发布到 npm，本仓库用 `^0.1.1` 依赖）。
 > 本文讲的是**本仓库**（应用侧）与包的分工；遮罩 / 贴图 / 长图控制条等窗口由包创建，
 > 它们的对内通道在包侧（`snip:` 前缀），本文只描述应用侧怎么跟包打交道。
 > 改截图 / 长图逻辑 → 先改包 → 推包 → 回本仓库换锁（详见 AGENTS.md 的「electron-snip 的改动流程」）。

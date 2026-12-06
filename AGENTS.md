@@ -25,8 +25,8 @@
 Electron + TypeScript + Vite（Forge 插件）的跨屏截图工具，托盘常驻、多窗口架构：
 一个 preload + **三个**渲染入口 —— `main`（HUD 控制面板）/ `record`（录制控制条 + 标注层）/
 `history`（历史窗口）。截图 / 遮罩 / 贴图 / 长图 / OCR 的实现已抽到独立包
-**[electron-snip](https://github.com/dsjerry/electron-snip)**（本仓库以 `github:dsjerry/electron-snip`
-依赖并锁到具体 commit），应用侧只做适配：把长图 / OCR 注册成它的动作、把导出结果交给宿主策略。
+**[electron-snip](https://github.com/dsjerry/electron-snip)**（已发布到 npm，本仓库用 `^0.1.1` 依赖），
+应用侧只做适配：把长图 / OCR 注册成它的动作、把导出结果交给宿主策略。
 标注引擎（electron-snip/annotations）在遮罩 / 贴图 / 长图 / 录制间复用；
 应用自己的类型与 IPC 通道契约集中在 `src/shared/`（截图 / 贴图 / 长图的通道在包侧，`snip:` 前缀）。
 深度文档在 `docs/`（`architecture.md` / `electron-api.md` / `macos-permission.md`），改动前先查对应篇目。
@@ -34,10 +34,17 @@ Electron + TypeScript + Vite（Forge 插件）的跨屏截图工具，托盘常�
 ## electron-snip 的改动流程
 
 截图 / 长图 / 遮罩 / 贴图的逻辑**不在本仓库**：先在 electron-snip 仓库改 → 提交并推送 →
-回本仓库把 `package-lock.json` 里的 `electron-snip.git#<sha>` 换成新 commit（`package.json` 的
-`allowScripts` 同名键一并换）→ `npm install` → typecheck / package。
-**两边版本必须一致**：源码用新 API 而 `node_modules` 里是旧包，运行时会静默坏掉
-（例：宿主传了 `ScrollConfig.onOutlineReady`，旧包不认识 → 遮罩永远不收 → 长图像“用不了”）。
+**发一个新版本到 npm**（`npm publish --access public`）→ 回本仓库把 `package.json` 的
+`electron-snip` 版本号往上提 → `npm install` → typecheck / package。
+
+两个坑：
+
+- **版本必须同步**：源码用新 API 而 `node_modules` 里是旧包，运行时会静默坏掉
+  （例：宿主传了 `ScrollConfig.onOutlineReady`，旧包不认识 → 遮罩永远不收 → 长图像“用不了”）。
+- **包侧的发布有延迟**：npm ≥ 11.6 走 staged publishing，`npm publish` 返回后要等几分钟
+  版本才真正上架（期间 `npm view` 只能看到一个 `0.0.0-stage` 占位）。
+- **发布前跑 `npm pack --dry-run`** 看产物（只应含 `dist` + README + CHANGELOG + LICENSE ✓）。
+
 长图的拼接 / 探针 / 固定列检测 / 自动滚动节奏都在包侧（`src/scroll/`、`src/renderer/scroll/`）。
 
 # 不变量（违反即出 bug，改动前先读）

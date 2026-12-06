@@ -120,7 +120,7 @@ npm start
 ## 🏗️ 技术栈与结构
 
 - **Electron 44 + TypeScript + Vite（Forge 插件）**，UI 无框架、零运行时依赖
-- 截图 / 遮罩 / 贴图 / 长图 / OCR 能力抽到独立包 **[electron-snip](https://github.com/dsjerry/electron-snip)**（本仓库以 `github:dsjerry/electron-snip` 依赖，锁到具体 commit）；应用侧只保留 HUD、录制、历史、设置与托盘
+- 截图 / 遮罩 / 贴图 / 长图 / OCR 能力抽到独立包 **[electron-snip](https://github.com/dsjerry/electron-snip)**（已发布到 npm：`npm i electron-snip`，本仓库用 `^0.1.1` 依赖）；应用侧只保留 HUD、录制、历史、设置与托盘
 - 每块显示器一个遮罩窗口（规避混合 DPI 语义问题），标注引擎（electron-snip/annotations）在遮罩 / 贴图 / 长图 / 录制间复用
 - 原生能力：窗口枚举用 [get-windows](https://github.com/sindresorhus/get-windows)、自动滚动注入与录制标注按键读取用 [koffi](https://github.com/koromix/koffi)、OCR 用系统 WinRT / Vision —— 全部 N-API 预编译，无需本地编译环境
 

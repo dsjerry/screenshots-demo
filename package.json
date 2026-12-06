@@ -21,7 +21,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "electron-snip": "github:dsjerry/electron-snip",
+    "electron-snip": "^0.1.1",
     "electron-squirrel-startup": "^1.0.1",
     "get-windows": "10.0.0",
     "koffi": "^3.3.2",
@@ -51,7 +51,7 @@
     "esbuild@0.21.5": true,
     "electron-winstaller@5.4.4": true,
     "koffi@3.3.2": true,
-    "github:dsjerry/electron-snip#2d52d26c8b9ae5ed86347678fbaa278de7db6f1a": true
+    "get-windows@10.0.0": true
   },
   "author": {
     "name": "dsjerry"
