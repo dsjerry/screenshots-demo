@@ -51,7 +51,7 @@
     "esbuild@0.21.5": true,
     "electron-winstaller@5.4.4": true,
     "koffi@3.3.2": true,
-    "github:dsjerry/electron-snip#cec364f2cb7db55f70fe9b807a636e01dd856ff8": true
+    "github:dsjerry/electron-snip#2d52d26c8b9ae5ed86347678fbaa278de7db6f1a": true
   },
   "author": {
     "name": "dsjerry"
