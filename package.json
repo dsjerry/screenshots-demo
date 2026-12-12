@@ -21,7 +21,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "electron-snip": "^0.1.1",
+    "electron-snip": "^0.1.2",
     "electron-squirrel-startup": "^1.0.1",
     "get-windows": "10.0.0",
     "koffi": "^3.3.2",
