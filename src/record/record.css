@@ -192,60 +192,15 @@ body {
 }
 
 /* ---------------- 录制期间的工具条 ----------------
-   面板本体 / 按钮 / 分组外观都来自 annotations.css；这里只管工具条窗口里
-   的定位。整窗可拖（按钮自己退出拖拽区），窗口尺寸按内容定（见
-   record-capture.ts 的 ensureToolbarWindow）。 */
-.toolbar {
+   面板 / 按钮 / 分组 / 紧凑密度 / 向下提示 / 拖拽区全部由 electron-snip 的
+   createToolbar 选项配置（见 record.ts），这里只把工具条窗口里的容器定位到
+   左上角。宿主不再覆盖组件内部样式。 */
+#toolbar {
   position: fixed;
   left: 8px;
   top: 8px;
   z-index: 20;
   max-width: calc(100vw - 16px);
-}
-
-.toolbar[hidden] {
-  display: none;
-}
-
-.toolbar-row {
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-
-/* 工具条窗口比较窄：按钮收紧一档，行 1 才放得下 11 颗。
-   Vite 会先出本地 record.css、再出依赖里的 annotations.css，同权重会被后者
-   盖掉 —— 选择器加一层 .toolbar-row 提高权重，别依赖加载顺序。 */
-.toolbar .toolbar-row button {
-  min-width: 30px;
-  padding: 0 5px;
-}
-
-/* 工具条窗口贴着控制条：悬停提示统一向下弹，窗口顶部只留了 8px 边距 */
-.toolbar .toolbar-row button[data-tip]:hover::before,
-.toolbar .toolbar-row button[data-tip]:focus-visible::before {
-  bottom: auto;
-  top: calc(100% + 8px);
-}
-
-/* 文字输入框：定位与尺寸由 record.ts 按点击点算，这里只管外观 */
-.text-editor {
-  position: fixed;
-  z-index: 22;
-  margin: 0;
-  padding: 2px 4px;
-  border: 1px dashed rgba(47, 111, 237, 0.9);
-  border-radius: 3px;
-  background: transparent;
-  color: #ffffff;
-  font-family: inherit;
-  outline: none;
-  resize: none;
-  overflow: hidden;
-  white-space: pre;
-}
-
-.text-editor[hidden] {
-  display: none;
 }
 
 /* 录制区域的标注层：整窗透明、只画标注，指针事件穿透（不吃用户的点击） */

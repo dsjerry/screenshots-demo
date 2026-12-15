@@ -577,6 +577,9 @@ function startToolbarWindow(): void {
   scratch.height = 1;
   const textEditor = document.createElement('textarea');
   const brush = new Editor(scratch, textEditor, { repaint: () => {}, coords: 'css' });
+  // 默认手型在录制里没有意义（无窗口可拖），落成画笔；放在 createToolbar 之前，
+  // 工具条初始就按画笔渲染（选中态 + 属性行），不用等用户先点一下
+  brush.setTool('pen');
 
   const confirmAction: ToolbarAction = {
     id: 'confirm',
@@ -586,7 +589,14 @@ function startToolbarWindow(): void {
     run: () => void window.api.recorder.ink(false),
   };
 
-  const handles = createToolbar(toolbarEl, brush, { actions: [confirmAction], tools: RECORD_TOOLS });
+  const handles = createToolbar(toolbarEl, brush, {
+    actions: [confirmAction],
+    tools: RECORD_TOOLS,
+    // 工具条窗口贴着控制条：紧凑一档，名称提示向下弹，整行作为窗口拖拽区
+    density: 'compact',
+    tooltipPlacement: 'bottom',
+    dragRegion: true,
+  });
   // 假编辑器没有历史，同步上来的按钮会一直禁用 —— 改成由标注层实际执行
   handles.undo.disabled = false;
   handles.redo.disabled = false;
@@ -611,9 +621,8 @@ function startToolbarWindow(): void {
     pushBrush();
   };
   brush.onAttrsChange = pushBrush;
-
-  // 默认手型在录制里没有意义（无窗口可拖），落成画笔，一并把初值推给标注层
-  brush.setTool('pen');
+  // 把初始笔刷（画笔 + 默认色 / 线宽）推给标注层
+  pushBrush();
 }
 
 // 角色分发放在文件末尾：各角色用到的 const（如 RECORD_TOOLS）声明在上面的代码之后，

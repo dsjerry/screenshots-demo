@@ -13,7 +13,7 @@
     <!-- 录制区域上的实时标注层：与录制窗口同形的透明覆盖窗（见 record.ts），
          这里只是它的 DOM 宿主，位置与尺寸由主进程经 setBounds 对齐 -->
     <canvas id="ink" hidden></canvas>
-    <textarea id="text-editor" class="text-editor" hidden></textarea>
+    <textarea id="text-editor" hidden></textarea>
 
     <div class="bar">
       <div class="status">
@@ -45,7 +45,7 @@
       </div>
     </div>
 
-    <div id="toolbar" class="toolbar" hidden></div>
+    <div id="toolbar" hidden></div>
     <script type="module" src="/src/record/record.ts"></script>
   </body>
 </html>
