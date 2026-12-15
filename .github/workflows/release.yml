@@ -81,6 +81,10 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            # actions/checkout 是按 SHA 取回 commit 的，本地 refs/tags/<tag> 因此成了
+            # 轻量标签 —— 直接读 %(contents) 读到的是提交说明。显式再取一次 tag 对象，
+            # 才能拿到 annotated tag 的注释（它才是人写的更新说明）。
+            git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
             git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > release-notes.md
           else
             echo "手动构建 ${{ steps.ver.outputs.version }}" > release-notes.md
@@ -157,10 +161,12 @@ jobs:
           ditto -c -k --keepParent "out/screenshots-darwin-arm64/screenshots.app" "Screenshots-$VERSION-darwin-arm64.zip"
           ditto -c -k --keepParent "out/screenshots-darwin-x64/screenshots.app" "Screenshots-$VERSION-darwin-x64.zip"
 
+      # 同 windows：checkout 取回的是轻量标签，需显式取 tag 对象才能读到注释
       - name: Prepare release notes
         shell: bash
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
             git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > release-notes.md
           else
             echo "手动构建 ${{ steps.ver.outputs.version }}" > release-notes.md
