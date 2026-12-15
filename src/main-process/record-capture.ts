@@ -47,8 +47,8 @@ const FPS = 10;
 /** 控制条尺寸（DIP）—— 比可视区大 8px，给圆角与投影留呼吸空间（见 record.css） */
 const BAR_W = 440;
 const BAR_H = 96;
-/** 工具条窗口尺寸（DIP）：紧凑两行工具条约 364×74，留 8px 内边距与向下弹出的名称提示 */
-const TOOLBAR_W = 388;
+/** 工具条窗口尺寸（DIP）：紧凑两行工具条最宽约 382×74（箭头样式行），留 8px 内边距与向下弹出的名称提示 */
+const TOOLBAR_W = 400;
 const TOOLBAR_H = 120;
 /** 单次录制的上限，防止忘了停把内存吃光（GIF 体积随帧数线性增长） */
 const MAX_DURATION_MS = 5 * 60 * 1000;
@@ -431,7 +431,8 @@ export function onRecordAction(senderId: number, payload: RecordActionPayload): 
  */
 export function onRecordShapes(senderId: number, shapes: Shape[]): void {
   const s = state;
-  if (!s || s.bar.webContents.id !== senderId) return;
+  const ink = inkWindow;
+  if (!s || !ink || ink.isDestroyed() || ink.webContents.id !== senderId) return;
   s.snapshots.push({ shapes, at: elapsedMs(s) });
 }
 
@@ -493,7 +494,10 @@ export function finishRecording(): void {
  */
 export function onRecordInk(senderId: number, active: boolean): void {
   const s = state;
-  if (!s || s.bar.webContents.id !== senderId) return;
+  if (!s) return;
+  // 开关有两个来源：控制条的「标注」按钮，以及工具条窗口的「完成」按钮
+  const toolbarId = toolbarWindow && !toolbarWindow.isDestroyed() ? toolbarWindow.webContents.id : -1;
+  if (s.bar.webContents.id !== senderId && toolbarId !== senderId) return;
   s.inking = active;
   const ink = inkWindow;
   if (process.platform === 'win32') {
