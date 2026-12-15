@@ -47,9 +47,9 @@ const FPS = 10;
 /** 控制条尺寸（DIP）—— 比可视区大 8px，给圆角与投影留呼吸空间（见 record.css） */
 const BAR_W = 440;
 const BAR_H = 96;
-/** 工具条窗口尺寸（DIP）：两行工具条约 500×90，留 8px 内边距与少量余量 */
-const TOOLBAR_W = 544;
-const TOOLBAR_H = 110;
+/** 工具条窗口尺寸（DIP）：两行工具条约 386×78，留 8px 内边距与向下弹出的名称提示 */
+const TOOLBAR_W = 408;
+const TOOLBAR_H = 120;
 /** 单次录制的上限，防止忘了停把内存吃光（GIF 体积随帧数线性增长） */
 const MAX_DURATION_MS = 5 * 60 * 1000;
 

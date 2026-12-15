@@ -192,18 +192,14 @@ body {
 }
 
 /* ---------------- 录制期间的工具条 ----------------
-   复用 annotations.css 的按钮外观，但容器不再是遮罩里的浮动条：
-   工具条窗口是一块贴着控制条上方的透明小窗（见 record-capture.ts 的
-   ensureToolbarWindow），内容从左上角排开，窗口尺寸就是按这份内容定的。 */
+   面板本体 / 按钮 / 分组外观都来自 annotations.css；这里只管工具条窗口里
+   的定位。整窗可拖（按钮自己退出拖拽区），窗口尺寸按内容定（见
+   record-capture.ts 的 ensureToolbarWindow）。 */
 .toolbar {
   position: fixed;
   left: 8px;
   top: 8px;
   z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
   max-width: calc(100vw - 16px);
 }
 
@@ -212,28 +208,23 @@ body {
 }
 
 .toolbar-row {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 2px;
-  padding: 6px 8px;
-  background: rgba(24, 26, 30, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32);
   -webkit-app-region: drag;
   app-region: drag;
 }
 
-.toolbar-row[hidden] {
-  display: none;
-}
-
-/* 工具条窗口比遮罩的工具条窄（544px）：按钮收紧一档，行 1 才放得下 11 颗。
-   annotations.css 在本页之前加载，同权重规则这里赢。 */
-.toolbar button {
+/* 工具条窗口比较窄：按钮收紧一档，行 1 才放得下 11 颗。
+   Vite 会先出本地 record.css、再出依赖里的 annotations.css，同权重会被后者
+   盖掉 —— 选择器加一层 .toolbar-row 提高权重，别依赖加载顺序。 */
+.toolbar .toolbar-row button {
   min-width: 30px;
   padding: 0 5px;
+}
+
+/* 工具条窗口贴着控制条：悬停提示统一向下弹，窗口顶部只留了 8px 边距 */
+.toolbar .toolbar-row button[data-tip]:hover::before,
+.toolbar .toolbar-row button[data-tip]:focus-visible::before {
+  bottom: auto;
+  top: calc(100% + 8px);
 }
 
 /* 文字输入框：定位与尺寸由 record.ts 按点击点算，这里只管外观 */
