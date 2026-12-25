@@ -32,6 +32,7 @@ const api: ScreenshotsApi = {
     thumb: (id) => ipcRenderer.invoke(CH.historyThumb, id),
     action: (payload) => ipcRenderer.invoke(CH.historyAction, payload),
     open: () => ipcRenderer.invoke(CH.historyOpen),
+    onChanged: (cb) => on(CH.historyChanged, cb),
   },
   settings: {
     get: () => ipcRenderer.invoke(CH.settingsGet),
@@ -40,6 +41,7 @@ const api: ScreenshotsApi = {
   },
   app: {
     state: (cb) => on(CH.appState, cb),
+    notice: (cb) => on(CH.appNotice, cb),
     startSnip: () => ipcRenderer.invoke(CH.appStartSnip),
   },
 };

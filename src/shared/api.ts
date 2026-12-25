@@ -1,7 +1,10 @@
 import type {
+  AppNoticePayload,
   AppSettings,
   HistoryActionKind,
-  HistoryEntryInfo,
+  HistoryActionResult,
+  HistoryChangePayload,
+  HistorySnapshot,
   RecordActionPayload,
   RecordActionResult,
   RecordClickPayload,
@@ -47,14 +50,16 @@ export interface ScreenshotsApi {
     export(payload: RecordExportPayload): Promise<RecordActionResult>;
   };
   history: {
-    /** 拉取历史条目列表 */
-    boot(): Promise<HistoryEntryInfo[]>;
-    /** 单条缩略图（dataURL） */
+    /** 拉取历史快照（条目元数据 + 版本号 + 异常提示）；加载完成前会等待初始化 */
+    boot(): Promise<HistorySnapshot>;
+    /** 单条缩略图（dataURL），按需拉取 */
     thumb(id: number): Promise<string>;
-    /** 复制 / 贴图 / 保存 / 删除 */
-    action(payload: { kind: HistoryActionKind; id: number }): Promise<void>;
+    /** 复制 / 贴图 / 保存 / 删除；失败经 HistoryActionResult 返回 */
+    action(payload: { kind: HistoryActionKind; id: number }): Promise<HistoryActionResult>;
     /** 打开（或聚焦）历史窗口（面板「查看全部」） */
     open(): Promise<void>;
+    /** 订阅历史变更（只含版本与受影响 ID）；返回取消订阅 */
+    onChanged(cb: (payload: HistoryChangePayload) => void): () => void;
   };
   settings: {
     get(): Promise<AppSettings>;
@@ -64,6 +69,8 @@ export interface ScreenshotsApi {
   };
   app: {
     state(cb: (payload: { snipping: boolean }) => void): () => void;
+    /** 应用级提示（如历史写入失败），渲染端显示在可见的 status 区 */
+    notice(cb: (payload: AppNoticePayload) => void): () => void;
     startSnip(): Promise<void>;
   };
 }

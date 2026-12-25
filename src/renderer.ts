@@ -1,5 +1,6 @@
 import './index.css';
-import type { HistoryRetention } from './shared/types';
+import type { HistoryRetention, HistorySnapshot } from './shared/types';
+import { HistoryViewSync } from './shared/history-sync';
 
 const startBtn = document.getElementById('start') as HTMLButtonElement;
 const statusEl = document.getElementById('status') as HTMLParagraphElement;
@@ -67,11 +68,22 @@ function status(msg: string): void {
   statusEl.textContent = msg;
 }
 
+/** Electron invoke 错误去掉前缀，直接给用户看原因 */
+function errorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+}
+
 window.api.app.state(({ snipping: next }) => {
   snipping = next;
   startBtn.disabled = next;
   startBtn.textContent = next ? '截图中…' : '开始截图';
   status(next ? '拖动鼠标框选，松开即完成；单击选整屏（Enter 确认），Esc 取消' : '');
+});
+
+// 历史写入失败等应用级提示（如「图片已复制，历史保存失败」）；错误保留到下次操作
+window.api.app.notice(({ message }) => {
+  status(message);
 });
 
 startBtn.addEventListener('click', () => {
@@ -105,10 +117,20 @@ formatSelect.addEventListener('change', () => {
 });
 
 historyRetentionSelect.addEventListener('change', () => {
+  const requested = historyRetentionSelect.value as HistoryRetention;
   void window.api.settings
-    .set({ historyRetention: historyRetentionSelect.value as HistoryRetention })
+    .set({ historyRetention: requested })
+    .then((s) => {
+      // 主进程可能在确认框取消时保留原策略：回写真实值
+      historyRetentionSelect.value = s.historyRetention;
+      if (s.historyRetention !== requested) {
+        status('已取消切换，保留原有历史保留策略');
+      } else {
+        status('');
+      }
+    })
     .catch((err: unknown) => {
-      status(err instanceof Error ? err.message : String(err));
+      status(errorMessage(err));
       void loadSettings();
     });
 });
@@ -121,15 +143,51 @@ const openHistoryBtn = document.getElementById('open-history') as HTMLButtonElem
 
 /** 面板里展示的最近条数 —— 更多浏览走「查看全部」的历史窗口 */
 const RECENT_COUNT = 4;
+const recentSync = new HistoryViewSync();
+let recentLoadedOnce = false;
+
+function renderRecentSkeleton(): void {
+  recentSection.hidden = false;
+  recentStrip.replaceChildren(
+    ...Array.from({ length: RECENT_COUNT }, () => {
+      const cell = document.createElement('div');
+      cell.className = 'recent-thumb skeleton';
+      cell.setAttribute('aria-hidden', 'true');
+      return cell;
+    }),
+  );
+}
+
+function reportAction(result: { ok: boolean; error?: string; canceled?: boolean }): void {
+  if (!result.ok) status(result.error ?? '操作失败');
+  else if (!result.canceled) status('');
+}
 
 /**
- * 面板每次弹出（focus）都重拉一次：历史在会话外也会新增/淘汰。
+ * 面板每次弹出（focus）都重拉一次，并订阅历史变更（新增/删除/淘汰/关闭策略）。
  * 点缩略图 = 重钉；悬停角标 = 复制。贴图的新窗口会夺走面板焦点，
  * 面板按失焦约定自动收起 —— 动作已完成，收起是预期行为。
+ * 序号 / 版本闸门：变化后立即作废在途缩略图请求，旧返回值不会污染新列表。
  */
 async function refreshRecent(): Promise<void> {
-  const entries = await window.api.history.boot();
-  const recent = entries.slice(0, RECENT_COUNT);
+  const seq = recentSync.begin();
+  if (!recentLoadedOnce) renderRecentSkeleton();
+  let snapshot: HistorySnapshot;
+  try {
+    snapshot = await window.api.history.boot();
+  } catch (err) {
+    if (recentSync.current(seq)) {
+      recentLoadedOnce = true;
+      recentSection.hidden = true;
+      status(errorMessage(err));
+    }
+    return;
+  }
+  if (!recentSync.accept(seq, snapshot.version)) return;
+  recentLoadedOnce = true;
+  if (snapshot.notice) status(snapshot.notice);
+  const recent = snapshot.entries.slice(0, RECENT_COUNT);
+  // 切到不保留 / 清空时：快照为空，立即清空旧缩略图
   recentSection.hidden = recent.length === 0;
   recentStrip.replaceChildren(
     ...recent.map((entry) => {
@@ -141,6 +199,8 @@ async function refreshRecent(): Promise<void> {
       img.alt = '';
       img.loading = 'lazy';
       void window.api.history.thumb(entry.id).then((url) => {
+        // 旧请求 / 已切换到新版本：丢弃返回值
+        if (!recentSync.current(seq) || !url) return;
         img.src = url;
       });
       cell.append(img);
@@ -150,11 +210,11 @@ async function refreshRecent(): Promise<void> {
       copy.title = '复制到剪贴板';
       copy.addEventListener('click', (event) => {
         event.stopPropagation();
-        void window.api.history.action({ kind: 'copy', id: entry.id });
+        void window.api.history.action({ kind: 'copy', id: entry.id }).then(reportAction);
       });
       cell.append(copy);
       cell.addEventListener('click', () => {
-        void window.api.history.action({ kind: 'pin', id: entry.id });
+        void window.api.history.action({ kind: 'pin', id: entry.id }).then(reportAction);
       });
       return cell;
     }),
@@ -163,6 +223,9 @@ async function refreshRecent(): Promise<void> {
 
 openHistoryBtn.addEventListener('click', () => {
   void window.api.history.open();
+});
+window.api.history.onChanged(() => {
+  void refreshRecent();
 });
 window.addEventListener('focus', () => {
   void refreshRecent();

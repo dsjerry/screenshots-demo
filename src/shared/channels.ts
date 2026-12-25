@@ -25,7 +25,9 @@ export const CH = {
   historyThumb: 'history:thumb',
   historyAction: 'history:action',
   historyOpen: 'history:open',
+  historyChanged: 'history:changed',
 
   appState: 'app:state',
+  appNotice: 'app:notice',
   appStartSnip: 'app:startSnip',
 } as const;

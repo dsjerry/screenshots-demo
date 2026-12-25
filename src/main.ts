@@ -9,7 +9,8 @@ import { cancelRecording } from './main-process/record-capture';
 import { createTray, destroyTray, getTrayBounds } from './main-process/tray';
 import { hideHudCatchers, setHudDismissCallback, showHudCatchers } from './main-process/hud-catcher';
 import { getSettings } from './main-process/settings';
-import { applyHistoryRetention, openHistoryWindow } from './main-process/history';
+import { initHistory, isHistoryWindowVisible, openHistoryWindow } from './main-process/history';
+import { setNoticeHooks } from './main-process/notice';
 
 // macOS：纯菜单栏应用（Shottr 形态）—— 无 Dock 图标、不占 Cmd+Tab。
 // 必须在 ready 之前声明 accessory：ready（didFinishLaunching）之后再调
@@ -400,6 +401,16 @@ app.whenReady().then(async () => {
     },
   });
 
+  // 错误提示没有可见窗口承载时弹主面板显示；历史窗口打开时由历史窗口显示
+  setNoticeHooks({
+    reveal: () => showMainWindow(),
+    hasVisibleWindow: () =>
+      (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) || isHistoryWindowVisible(),
+  });
+
+  // 历史初始化尽早开始（启动 / 列表读取 / 首次写入共用同一个 Promise）
+  const historyReady = initHistory();
+
   createMainWindow();
 
   createTray({
@@ -420,11 +431,8 @@ app.whenReady().then(async () => {
   // 设置里的全局快捷键（注册失败时 applyHotkey 内部回退旧键并告警）
   const settings = await getSettings();
   applyHotkey(settings.hotkey);
-  // 历史保留策略与磁盘对齐：上次以持久化退出、现在是非持久化的话，
-  // 启动即清盘（隐私原则：非持久化策略下不留任何盘上痕迹）
-  if (settings.historyRetention !== 'persistent') {
-    await applyHistoryRetention();
-  }
+  // 历史策略与磁盘对齐（非持久化启动即清盘；持久化恢复索引/残留文件）已在 initHistory 中排队
+  await historyReady;
 
   // macOS 没有「屏幕录制」权限时启动即引导授权，别等第一次截图截出壁纸才失败
   void ensureScreenAccess();

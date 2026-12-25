@@ -36,27 +36,50 @@ export function registerIpc(ctx: AppContext): void {
 
   // ---------------------------------------------------------- 应用设置
   ipcMain.handle(CH.settingsGet, () => getSettings());
-  ipcMain.handle(CH.settingsSet, async (_event, patch: SettingsPatch): Promise<AppSettings> => {
+  ipcMain.handle(CH.settingsSet, async (event, patch: SettingsPatch): Promise<AppSettings> => {
     const prev = await getSettings();
-    const next = await setSettings(patch);
-    if (patch.hotkey !== undefined && patch.hotkey !== prev.hotkey && !ctx.applyHotkey(next.hotkey)) {
-      // 新快捷键注册失败：回滚设置并恢复旧键，渲染进程据此提示
-      await setSettings({ hotkey: prev.hotkey });
-      ctx.applyHotkey(prev.hotkey);
-      throw new Error(`快捷键 ${patch.hotkey} 注册失败，可能已被其他程序占用`);
+    const targetRetention = patch.historyRetention;
+
+    let capturePaused = false;
+    if (targetRetention !== undefined && targetRetention !== prev.historyRetention) {
+      if (prev.historyRetention === 'persistent' && targetRetention !== 'persistent') {
+        // 切出持久化前先确认：清理范围仅限应用历史目录，用户另存文件不受影响
+        const count = await history.countEntries();
+        const win = BrowserWindow.fromWebContents(event.sender);
+        const confirmed = await confirmClearHistory(win, count);
+        if (!confirmed) return prev;
+      }
+      // 清理 / 迁移期间暂停采录，事务完成并更新设置后再恢复
+      history.pauseCapture();
+      capturePaused = true;
+      try {
+        await history.commitRetentionSwitch(prev.historyRetention, targetRetention);
+      } catch (err) {
+        history.resumeCapture();
+        capturePaused = false;
+        throw new Error(`切换历史保留策略失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     }
-    if (patch.glassTransparency !== undefined && patch.glassTransparency !== prev.glassTransparency) {
-      ctx.applyGlassTransparency(next.glassTransparency);
+
+    try {
+      const next = await setSettings(patch);
+      if (patch.hotkey !== undefined && patch.hotkey !== prev.hotkey && !ctx.applyHotkey(next.hotkey)) {
+        // 新快捷键注册失败：回滚设置并恢复旧键，渲染进程据此提示
+        await setSettings({ hotkey: prev.hotkey });
+        ctx.applyHotkey(prev.hotkey);
+        throw new Error(`快捷键 ${patch.hotkey} 注册失败，可能已被其他程序占用`);
+      }
+      if (patch.glassTransparency !== undefined && patch.glassTransparency !== prev.glassTransparency) {
+        ctx.applyGlassTransparency(next.glassTransparency);
+      }
+      return next;
+    } finally {
+      if (capturePaused) history.resumeCapture();
     }
-    if (patch.historyRetention !== undefined && patch.historyRetention !== prev.historyRetention) {
-      // 切换保留策略：off/session 清盘、persistent 迁移内存条目（隐私原则见 history.ts）
-      await history.applyHistoryRetention();
-    }
-    return next;
   });
 
   // -------------------------------------------------------- 截图历史
-  ipcMain.handle(CH.historyBoot, () => history.listEntries());
+  ipcMain.handle(CH.historyBoot, () => history.historySnapshot());
   ipcMain.handle(CH.historyThumb, (_event, id: number) => history.thumb(id));
   ipcMain.handle(CH.historyAction, (_event, payload: { kind: HistoryActionKind; id: number }) =>
     history.runAction(payload),
@@ -92,4 +115,21 @@ export function registerIpc(ctx: AppContext): void {
   ipcMain.handle(CH.recordExport, (_event, payload: RecordExportPayload) => onRecordExport(payload));
 
   // -------------------------------------------------------- 滚动截长图
+}
+
+/** 切出持久化前的确认框：取消时保留原策略（返回 false） */
+async function confirmClearHistory(win: BrowserWindow | null, count: number): Promise<boolean> {
+  const opts: Electron.MessageBoxOptions = {
+    type: 'warning',
+    title: '截图历史',
+    message: `将清除本机历史中的 ${count} 张图`,
+    detail: '清除范围仅限应用历史目录（userData/shot-history），已另存到其他位置的文件不受影响。',
+    buttons: ['取消', '清除并切换'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+  const { response } =
+    win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+  return response === 1;
 }
