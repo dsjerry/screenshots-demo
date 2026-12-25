@@ -4,13 +4,30 @@ import started from 'electron-squirrel-startup';
 import { CH } from './shared/channels';
 import { registerIpc } from './main-process/ipc';
 import { forwardRendererLogs } from './main-process/renderer-log';
-import { beginSnip, cancelSnip, ensureScreenAccess, getSnipper, initSnip, startRecordFlow } from './main-process/snip';
+import {
+  beginSnip,
+  cancelSnip,
+  ensureScreenAccess,
+  getSnipper,
+  initSnip,
+  isSnipActive,
+  startRecordFlow,
+} from './main-process/snip';
 import { cancelRecording, focusRecordingBar, isRecording } from './main-process/record-capture';
 import { createTray, destroyTray, getTrayBounds } from './main-process/tray';
 import { hideHudCatchers, setHudDismissCallback, showHudCatchers } from './main-process/hud-catcher';
 import { getSettings } from './main-process/settings';
 import { initHistory, isHistoryWindowVisible, openHistoryWindow } from './main-process/history';
-import { setNoticeHooks } from './main-process/notice';
+import { notifyAppNotice, setNoticeHooks } from './main-process/notice';
+import { pinClipboardImage } from './main-process/clipboard-pin';
+import {
+  cancelDelayedSnip,
+  disposeDelayedSnip,
+  getDelayedSnipState,
+  initDelayedSnip,
+  scheduleDelayedSnip,
+} from './main-process/delayed-snip';
+import type { ClipboardPinResult, DelayStatePayload } from './shared/types';
 
 // macOS：纯菜单栏应用（Shottr 形态）—— 无 Dock 图标、不占 Cmd+Tab。
 // 必须在 ready 之前声明 accessory：ready（didFinishLaunching）之后再调
@@ -31,6 +48,8 @@ let mainWindowReady = false;
 let pendingMainWindowShow = false;
 /** 面板刚因失焦自动收起的时刻：托盘点击会先夺走焦点，用它区分「再点一下 = 收起」 */
 let lastBlurHideAt = 0;
+/** 剪贴板贴图的超大图片对话框打开期间：HUD 失焦不自动收起，否则模态框会跟着父窗一起消失 */
+let hudModalActive = false;
 
 /** HUD 首屏高度（DIP）：实际高度由渲染端按当前页内容上报（见 resizeHud） */
 const HUD_WIDTH = 400;
@@ -148,6 +167,7 @@ function createMainWindow(): void {
   // 托盘点击夺走焦点导致的收起由 toggleMainWindow 的 lastBlurHideAt 抑制
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (hudModalActive) return;
     if (isDev && mainWindow.webContents.isDevToolsFocused()) return;
     if (!mainWindow.isVisible()) return;
     lastBlurHideAt = Date.now();
@@ -375,6 +395,12 @@ function broadcastAppState(snipping: boolean): void {
   mainWindow.webContents.send(CH.appState, { snipping });
 }
 
+/** 延迟截图倒计时状态变化：推给 HUD（隐藏时也收，重新打开会再查一次） */
+function broadcastDelayState(state: DelayStatePayload | null): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(CH.appDelayChanged, state);
+}
+
 function focusMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
     mainWindow.focus();
@@ -391,6 +417,8 @@ let currentHotkey = '';
  * 避免误按截图键把整段录制干掉；其余情况才重启截图会话。
  */
 function requestSnip(restart: boolean): void {
+  // 立即截图与延迟截图互斥：清掉等待中的倒计时任务（正在录制时也一样）
+  cancelDelayedSnip();
   if (isRecording()) {
     focusRecordingBar();
     return;
@@ -421,11 +449,59 @@ async function getHotkeyStatus(): Promise<{ hotkey: string; active: boolean }> {
 
 /**
  * 延迟截图：托盘「5 秒后截图」与 HUD 下拉共用。
- * 工作包 4 会把这里换成「单一截止时间 + 任务编号 + 可取消倒计时（托盘菜单与 HUD 同步）」；
- * 本包只保留既有 setTimeout 行为，但调用入口已收在这里。
+ * 状态机在 `main-process/delayed-snip.ts`（单一截止时间 + 任务编号 + 可取消）：
+ * 到期前再查一次忙碌，休眠错过截止时间不抓屏，只提示重新开始。
+ * 当前正有录制 / 截图会话时直接报错（HUD 端就地展示，不用等 N 秒才知道）。
  */
-function scheduleDelayedSnip(ms: number): void {
-  setTimeout(() => requestSnip(false), ms);
+function startDelayedSnip(ms: number): void {
+  if (isRecording()) throw new Error('正在录制，结束或停止录制后再使用延迟截图');
+  if (isSnipActive()) throw new Error('截图进行中，请先完成或取消当前截图');
+  scheduleDelayedSnip(ms);
+}
+
+/** 托盘菜单入口：延迟被拒时没有可返回的调用方，改用应用级提示承载原因 */
+function startDelayedSnipFromTray(ms: number): void {
+  try {
+    startDelayedSnip(ms);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[delay] 无法开始延迟截图：${message}`);
+    notifyAppNotice({ message, level: 'error' });
+  }
+}
+
+/**
+ * 从剪贴板贴图：托盘与 HUD 按钮共用。
+ * HUD 触发时把结果交给渲染端就近展示；托盘触发没有可返回的调用方，改用应用级提示
+ * （错误 / 警告在无可见窗口时由 notifyAppNotice 弹出 HUD 承载）。
+ */
+async function pinClipboardFrom(parent: BrowserWindow | null): Promise<ClipboardPinResult> {
+  return pinClipboardImage({
+    parentWindow: parent,
+    onModalActive: (active) => {
+      hudModalActive = active;
+    },
+  });
+}
+
+function pinClipboardFromTray(): void {
+  void pinClipboardFrom(null)
+    .then((result) => {
+      if (result.canceled) return;
+      // 失败用 error 级别才会在无可见窗口时把 HUD 弹出来承载文案；
+      // 已贴成功但带提醒（动图首帧 / 缩小）用 warn，不额外弹面板打断
+      const level =
+        !result.ok && (result.tone === 'danger' || result.tone === 'warning')
+          ? 'error'
+          : result.tone === 'warning'
+            ? 'warn'
+            : 'info';
+      notifyAppNotice({ message: result.message, level });
+    })
+    .catch((err: unknown) => {
+      console.error('[clipboard-pin] 托盘入口异常', err);
+      notifyAppNotice({ message: '从剪贴板贴图失败，请重试', level: 'error' });
+    });
 }
 
 app.whenReady().then(async () => {
@@ -446,6 +522,22 @@ app.whenReady().then(async () => {
     focusMainWindow,
   });
 
+  // 延迟截图状态机：到期重新检查忙碌；休眠错过截止时间只提示不抓屏
+  // （先于 registerIpc 初始化，避免渲染端在它就绪前查询倒计时状态）
+  initDelayedSnip({
+    onChange: broadcastDelayState,
+    onFire: () => requestSnip(false),
+    onAbort: (_reason, detail) => {
+      console.warn(`[delay] 延迟截图已取消：${detail}`);
+      notifyAppNotice({ message: detail, level: 'error' });
+    },
+    busyReason: () => {
+      if (isRecording()) return '正在录制，已取消延迟截图';
+      if (isSnipActive()) return '截图进行中，已取消延迟截图';
+      return null;
+    },
+  });
+
   registerIpc({
     applyHotkey,
     applyGlassTransparency: (transparency) => {
@@ -454,7 +546,10 @@ app.whenReady().then(async () => {
     },
     getHotkeyStatus,
     resizeHud,
-    snipDelayed: scheduleDelayedSnip,
+    snipDelayed: startDelayedSnip,
+    cancelDelayedSnip: (expectedId) => cancelDelayedSnip(expectedId),
+    getDelayedSnipState,
+    pinClipboard: pinClipboardFrom,
   });
 
   // 错误提示没有可见窗口承载时弹主面板显示；历史窗口打开时由历史窗口显示
@@ -471,8 +566,13 @@ app.whenReady().then(async () => {
 
   createTray({
     onSnip: () => requestSnip(false),
-    onSnipDelay: (ms) => scheduleDelayedSnip(ms),
+    onSnipDelay: (ms) => startDelayedSnipFromTray(ms),
     onRecord: () => startRecordFlow(),
+    onPinClipboard: () => pinClipboardFromTray(),
+    getDelayState: () => getDelayedSnipState(),
+    onCancelSnipDelay: () => {
+      cancelDelayedSnip();
+    },
     onShowMain: () => showMainWindow(),
     onToggleMain: () => toggleMainWindow(),
     onHistory: () => openHistoryWindow(),
@@ -494,6 +594,8 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  // 退出清理延迟任务：做到点不会在退出过程中又弹一次遮罩
+  disposeDelayedSnip();
   // 先于窗口关闭阶段销毁：盾的 close 事件带 preventDefault，会卡住 quit
   hideHudCatchers();
   // 录制中途退出：控制条与标注层都是置顶窗，留着会变成关不掉的黑框

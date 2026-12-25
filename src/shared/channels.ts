@@ -35,8 +35,16 @@ export const CH = {
   appStartSnip: 'app:startSnip',
   /** HUD「录制」按钮：进入现有 startRecordFlow（框选后移交录制） */
   appStartRecord: 'app:startRecord',
-  /** 延迟截图（HUD 下拉与托盘共用；工作包 4 在此扩展为可取消倒计时） */
+  /** 延迟截图（HUD 下拉与托盘共用同一可取消任务） */
   appSnipDelay: 'app:snipDelay',
+  /** 查询当前延迟截图倒计时状态（HUD 重新打开时拉一次） */
+  appDelayState: 'app:delayState',
+  /** 取消等待中的延迟截图（带任务编号校验） */
+  appDelayCancel: 'app:delayCancel',
+  /** 主进程广播：延迟截图倒计时开始 / 替换 / 取消 / 到期 */
+  appDelayChanged: 'app:delayChanged',
+  /** 从剪贴板贴图（HUD 按钮入口；托盘入口走同一主进程处理函数） */
+  appPinClipboard: 'app:pinClipboard',
   /** 当前全局快捷键是否真正注册成功（设置页未生效提示用） */
   appHotkeyStatus: 'app:hotkeyStatus',
   /** HUD 页面高度变化：主进程调整窗口高度并按托盘重新锚定 */

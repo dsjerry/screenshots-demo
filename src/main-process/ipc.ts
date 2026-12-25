@@ -2,6 +2,8 @@ import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { CH } from '../shared/channels';
 import type {
   AppSettings,
+  ClipboardPinResult,
+  DelayStatePayload,
   RecordActionPayload,
   RecordBrushPayload,
   RecordClickPayload,
@@ -37,8 +39,14 @@ export interface AppContext {
   getHotkeyStatus(): Promise<HotkeyStatusPayload>;
   /** HUD 页面高度变化：调整主窗口高度并在可见时按托盘重新锚定（隐藏时不重排） */
   resizeHud(win: BrowserWindow, height: number): void;
-  /** 延迟 N 毫秒后截图（HUD 下拉与托盘共用；暂由调用方提交，工作包 4 改成可取消任务） */
+  /** 延迟 N 毫秒后截图（HUD 下拉与托盘共用同一可取消任务）；当前有活动会话时抛错 */
   snipDelayed(ms: number): void;
+  /** 取消等待中的延迟截图（传 expectedId 时校验任务编号） */
+  cancelDelayedSnip(expectedId?: number): boolean;
+  /** 当前延迟截图倒计时状态（HUD 重新打开时查一次） */
+  getDelayedSnipState(): DelayStatePayload | null;
+  /** 从剪贴板贴图（托盘与 HUD 共用同一处理函数） */
+  pinClipboard(parent: BrowserWindow | null): Promise<ClipboardPinResult>;
 }
 
 export function registerIpc(ctx: AppContext): void {
@@ -111,6 +119,8 @@ export function registerIpc(ctx: AppContext): void {
 
   // ---------------------------------------------------------- 截图会话
   ipcMain.handle(CH.appStartSnip, () => {
+    // 立即截图与延迟截图互斥：先清掉等待中的倒计时任务
+    ctx.cancelDelayedSnip();
     // 录制 / 未导出内容存在时不新开截图会话（会把录制取消掉），只聚焦控制条
     if (isRecording()) {
       focusRecordingBar();
@@ -121,6 +131,7 @@ export function registerIpc(ctx: AppContext): void {
 
   // HUD「录制」：直接进入现有 startRecordFlow（框选后移交录制），录制中只聚焦控制条
   ipcMain.handle(CH.appStartRecord, () => {
+    ctx.cancelDelayedSnip();
     if (isRecording()) {
       focusRecordingBar();
       return;
@@ -137,6 +148,17 @@ export function registerIpc(ctx: AppContext): void {
     }
     ctx.snipDelayed(delay);
   });
+
+  ipcMain.handle(CH.appDelayState, () => ctx.getDelayedSnipState());
+
+  // 取消延迟截图：HUD 带上它看到的 taskId，过期编号（已被新任务替换）不会误杀新任务
+  ipcMain.handle(CH.appDelayCancel, (_event, taskId?: number) => {
+    const expected = typeof taskId === 'number' && Number.isFinite(taskId) ? taskId : undefined;
+    return ctx.cancelDelayedSnip(expected);
+  });
+
+  // 从剪贴板贴图：渲染端只发起动作，读剪贴板 / 弹窗 / pinImage 全在主进程
+  ipcMain.handle(CH.appPinClipboard, (event) => ctx.pinClipboard(BrowserWindow.fromWebContents(event.sender)));
 
   ipcMain.handle(CH.appHotkeyStatus, () => ctx.getHotkeyStatus());
 

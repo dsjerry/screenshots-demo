@@ -1,6 +1,8 @@
 import type {
   AppNoticePayload,
   AppSettings,
+  ClipboardPinResult,
+  DelayStatePayload,
   HistoryActionKind,
   HistoryActionResult,
   HistoryChangePayload,
@@ -83,8 +85,16 @@ export interface ScreenshotsApi {
     startSnip(): Promise<void>;
     /** HUD「录制」：框选选区后移交录制流程（正在录制时只聚焦控制条） */
     startRecord(): Promise<void>;
-    /** 延迟截图（毫秒）；HUD 下拉与托盘共用同一入口 */
+    /** 延迟截图（毫秒）；HUD 下拉与托盘共用同一可取消任务 */
     snipDelay(ms: number): Promise<void>;
+    /** 当前延迟截图状态（HUD 重新打开 / 重新可见时查询）；无任务返回 null */
+    delayState(): Promise<DelayStatePayload | null>;
+    /** 取消等待中的延迟截图（传当前任务编号，过期的取消不会杀掉新任务） */
+    cancelDelay(taskId?: number): Promise<boolean>;
+    /** 订阅延迟截图状态变化（开始 / 替换 / 取消 / 到期）；返回取消订阅 */
+    onDelayChanged(cb: (state: DelayStatePayload | null) => void): () => void;
+    /** 从剪贴板贴图：主进程读取剪贴板后交给贴图窗口，结果作为 HUD 动作反馈 */
+    pinClipboard(): Promise<ClipboardPinResult>;
     /** 当前全局快捷键是否真正注册成功 */
     hotkeyStatus(): Promise<HotkeyStatusPayload>;
     /** 报告 HUD 当前页高度（DIP）：主进程调整窗口高度并在可见时按托盘重新锚定 */

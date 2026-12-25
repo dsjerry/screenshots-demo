@@ -68,19 +68,24 @@
             aria-label="更多截图方式"
             title="更多截图方式"
           ></button>
-          <!-- 延迟截图菜单：本包保留现有 5 秒入口；工作包 4 在此加入 3 / 5 / 10 秒与可取消倒计时状态 -->
+          <!-- 延迟截图菜单：3 / 5 / 10 秒共用主进程的可取消倒计时（再次选择会替换旧任务） -->
           <div id="snip-menu" class="ui-menu snip-menu" role="menu" aria-label="更多截图方式" hidden>
+            <button id="snip-delay-3" type="button" class="ui-menu-item" role="menuitem">3 秒后截图</button>
             <button id="snip-delay-5" type="button" class="ui-menu-item" role="menuitem">5 秒后截图</button>
+            <button id="snip-delay-10" type="button" class="ui-menu-item" role="menuitem">10 秒后截图</button>
           </div>
         </div>
 
         <div class="action-row">
           <button id="record" type="button" class="ui-btn action-btn">录制</button>
-          <!-- TODO(WP4 / §4.B)：从剪贴板贴图按钮槽位。工作包 4 接入主进程读取剪贴板并 pinImage；
-               本包不实现剪贴板读取，先按禁用占位把布局位置留出来。 -->
-          <button id="pin-clipboard" type="button" class="ui-btn action-btn" disabled title="即将支持：从剪贴板贴图">
-            从剪贴板贴图
-          </button>
+          <button id="pin-clipboard" type="button" class="ui-btn action-btn" title="从剪贴板贴图">从剪贴板贴图</button>
+        </div>
+
+        <!-- 延迟截图倒计时：只在主进程有等待任务时显示（重新打开 HUD 也能看到并取消） -->
+        <div id="delay-bar" class="delay-bar" role="status" aria-live="polite" hidden>
+          <span class="delay-label">延迟截图</span>
+          <span class="delay-time"><span id="delay-count">5</span> 秒后执行</span>
+          <button id="delay-cancel" type="button" class="ui-btn ui-btn-quiet delay-cancel">取消截图</button>
         </div>
 
         <p id="home-status" class="ui-feedback" role="status" aria-live="polite"></p>

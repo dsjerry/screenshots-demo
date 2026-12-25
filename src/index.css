@@ -194,6 +194,39 @@ h1 {
   text-overflow: ellipsis;
 }
 
+/* ------------------------------------------------------------- 延迟截图倒计时 */
+
+.delay-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: rgba(16, 23, 35, 0.9);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.delay-label {
+  color: var(--text-secondary);
+}
+
+.delay-time {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.delay-cancel {
+  flex: none;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
 /* ------------------------------------------------------------- 反馈 */
 
 #home-status:not(:empty),

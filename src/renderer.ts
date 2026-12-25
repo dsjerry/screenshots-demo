@@ -1,6 +1,7 @@
 import './index.css';
 import type {
   AppSettings,
+  DelayStatePayload,
   HistoryActionKind,
   HistoryEntryInfo,
   HistoryRetention,
@@ -34,9 +35,12 @@ const startLabel = document.getElementById('start-label') as HTMLSpanElement;
 const startHotkey = document.getElementById('start-hotkey') as HTMLElement;
 const snipMenuBtn = document.getElementById('snip-menu-btn') as HTMLButtonElement;
 const snipMenu = document.getElementById('snip-menu') as HTMLDivElement;
-const snipDelay5Btn = document.getElementById('snip-delay-5') as HTMLButtonElement;
+const snipDelayBtns = [3, 5, 10].map((sec) => document.getElementById(`snip-delay-${sec}`) as HTMLButtonElement);
 const recordBtn = document.getElementById('record') as HTMLButtonElement;
 const pinClipboardBtn = document.getElementById('pin-clipboard') as HTMLButtonElement;
+const delayBar = document.getElementById('delay-bar') as HTMLDivElement;
+const delayCount = document.getElementById('delay-count') as HTMLSpanElement;
+const delayCancelBtn = document.getElementById('delay-cancel') as HTMLButtonElement;
 
 const homeStatusEl = document.getElementById('home-status') as HTMLParagraphElement;
 const settingsStatusEl = document.getElementById('settings-status') as HTMLParagraphElement;
@@ -169,15 +173,87 @@ recordBtn.addEventListener('click', () => {
   void window.api.app.startRecord().catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
 });
 
-// TODO(WP4 / §4.B)：剪贴板贴图入口。本包仅占位（禁用），不读取剪贴板。
-pinClipboardBtn.addEventListener('click', (event) => event.preventDefault());
+// 从剪贴板贴图：读取与贴图都在主进程，这里只发起动作并把结果就近显示在 HUD
+pinClipboardBtn.addEventListener('click', () => {
+  homeFeedback.clear();
+  void window.api.app
+    .pinClipboard()
+    .then((result) => {
+      // 用户取消（超大图片对话框点了取消）不算失败，也不弹提示
+      if (result.canceled) return;
+      homeFeedback.set(result.message, result.tone);
+    })
+    .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
+});
+
+// ---------------------------------------------------------------- 延迟截图倒计时
+
+/**
+ * 倒计时状态由主进程时钟决定；HUD 只拿一份剩余毫秒在本地走秒（每 200ms 重算
+ * 向上取整的秒数），隐藏后重新打开时再主动查一次，保证看到的是真实剩余。
+ */
+let delayTaskId: number | null = null;
+let delayDeadline = 0;
+let delayTick: number | null = null;
+
+function stopDelayTick(): void {
+  if (delayTick !== null) {
+    window.clearInterval(delayTick);
+    delayTick = null;
+  }
+}
+
+function renderDelayCount(): void {
+  if (delayTaskId === null) return;
+  const remaining = Math.max(0, delayDeadline - Date.now());
+  delayCount.textContent = String(Math.max(0, Math.ceil(remaining / 1000)));
+}
+
+function applyDelayState(state: DelayStatePayload | null): void {
+  if (!state) {
+    delayTaskId = null;
+    delayBar.hidden = true;
+    stopDelayTick();
+    scheduleHudHeightSync();
+    return;
+  }
+  delayTaskId = state.taskId;
+  delayDeadline = Date.now() + state.remainingMs;
+  delayBar.hidden = false;
+  renderDelayCount();
+  if (delayTick === null && !document.hidden) {
+    delayTick = window.setInterval(renderDelayCount, 200);
+  }
+  scheduleHudHeightSync();
+}
+
+async function refreshDelayState(): Promise<void> {
+  try {
+    applyDelayState(await window.api.app.delayState());
+  } catch {
+    // 查询失败不影响首页其它功能
+  }
+}
+
+window.api.app.onDelayChanged((state) => applyDelayState(state));
+
+delayCancelBtn.addEventListener('click', () => {
+  const taskId = delayTaskId;
+  homeFeedback.clear();
+  void window.api.app
+    .cancelDelay(taskId ?? undefined)
+    .then((canceled) => {
+      if (canceled) homeFeedback.set('已取消延迟截图', 'success');
+    })
+    .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
+});
 
 // ---------------------------------------------------------------- 截图下拉菜单
 
 function openSnipMenu(): void {
   snipMenu.hidden = false;
   snipMenuBtn.setAttribute('aria-expanded', 'true');
-  snipDelay5Btn.focus();
+  snipDelayBtns[0]?.focus();
 }
 
 function closeSnipMenu(focusButton = false): void {
@@ -207,17 +283,21 @@ document.addEventListener('click', (event) => {
   if (!snipMenu.contains(target) && !snipMenuBtn.contains(target)) closeSnipMenu();
 });
 
-snipDelay5Btn.addEventListener('click', () => {
-  closeSnipMenu();
-  homeFeedback.clear();
-  // 延迟截图：主进程调度（工作包 4 在此换成可取消倒计时）；先收 HUD 再倒计时
-  void window.api.app
-    .snipDelay(5000)
-    .then(() => {
-      window.close();
-    })
-    .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
-});
+// 3 / 5 / 10 秒三个选项共用主进程的可取消任务；选择后先收 HUD 再倒计时
+const DELAY_OPTIONS = [3, 5, 10] as const;
+for (const sec of DELAY_OPTIONS) {
+  const btn = document.getElementById(`snip-delay-${sec}`) as HTMLButtonElement;
+  btn.addEventListener('click', () => {
+    closeSnipMenu();
+    homeFeedback.clear();
+    void window.api.app
+      .snipDelay(sec * 1000)
+      .then(() => {
+        window.close();
+      })
+      .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
+  });
+}
 
 // ---------------------------------------------------------------- 设置页
 
@@ -644,18 +724,23 @@ document.addEventListener('visibilitychange', () => {
     homeFeedback.clear();
     settingsFeedback.clear();
     closeSnipMenu();
+    stopDelayTick();
     if (currentPage !== 'home') showPage('home', false);
     return;
   }
   void refreshRecent();
+  // 重新打开 HUD：倒计时可能已开始 / 被替换 / 已取消，重查一次再续本地走秒
+  void refreshDelayState();
 });
 
 window.addEventListener('focus', () => {
   void refreshRecent();
+  void refreshDelayState();
 });
 
 // ---------------------------------------------------------------- 初始化
 
 void loadSettings();
 void refreshRecent();
+void refreshDelayState();
 updateGlassTransparencyPreview(35);

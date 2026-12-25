@@ -11,6 +11,7 @@ import galleryVerticalSvg from 'lucide-static/icons/gallery-vertical.svg?raw';
 import { copyPng, savePng, defaultSnipName } from './export';
 import { getSettings } from './settings';
 import { cancelRecording, isRecording, startRecording } from './record-capture';
+import { cancelDelayedSnip } from './delayed-snip';
 import { isScrollRegionTooSmall, MIN_SCROLL_REGION_DIP, sameRectEdges } from '../shared/selection';
 
 /**
@@ -28,6 +29,13 @@ export interface SnipHostHooks {
 let snipper: Snipper | null = null;
 /** 长图开始时的来源应用，导出长图时沿用（会话结束后就拿不到了） */
 let scrollSourceApp: string | undefined;
+/** 当前是否有活动中的截图会话（含录制移交前的 pick 阶段） */
+let snipActive = false;
+
+/** 截图会话（含框选移交录制）是否正在进行：剪贴板贴图 / 延迟截图到期都要看它 */
+export function isSnipActive(): boolean {
+  return snipActive;
+}
 
 /** 必须在 app ready 之后、注册 IPC 之前调用。 */
 export async function initSnip(hooks: SnipHostHooks): Promise<Snipper> {
@@ -45,7 +53,10 @@ export async function initSnip(hooks: SnipHostHooks): Promise<Snipper> {
       invalidateOcr();
     },
     keepHiddenAfterPin: (win) => hooks.isMainWindow(win),
-    onStateChange: (snipping) => hooks.broadcastAppState(snipping),
+    onStateChange: (snipping) => {
+      snipActive = snipping;
+      hooks.broadcastAppState(snipping);
+    },
     focusHost: () => hooks.focusMainWindow(),
   });
   return snipper;
@@ -68,6 +79,8 @@ export async function ensureScreenAccess(): Promise<boolean> {
 }
 
 export function beginSnip(): Promise<void> {
+  // 新截图开始：等待中的延迟任务作废（延迟到期自己走这里时已清过，无副作用）
+  cancelDelayedSnip();
   invalidateOcr();
   return getSnipper().start();
 }
@@ -218,6 +231,8 @@ export function startRecordFlow(): void {
     console.warn('[record] 已在录制中，忽略新的录制请求');
     return;
   }
+  // 开始录制与延迟截图互斥：清除等待中的任务，避免倒计时到点又弹遮罩
+  cancelDelayedSnip();
   getSnipper().pick({
     onPick({ shot, region, sourceApp }) {
       // 过渡说明：electron-snip 0.2.0 的 onPick 只拿到裁后的单屏区域，宿主无法

@@ -259,6 +259,31 @@ export interface AppNoticePayload {
   level?: 'info' | 'warn' | 'error';
 }
 
+/**
+ * 延迟截图倒计时状态（主进程广播 / HUD 查询共用）。
+ * 当前没有等待中的任务时整体为 null。
+ */
+export interface DelayStatePayload {
+  /** 任务编号：替换 / 取消后旧编号的回调与取消请求都会被忽略 */
+  taskId: number;
+  /** 查询 / 广播时刻距离截止还剩多少毫秒 */
+  remainingMs: number;
+  /** 本次倒计时总时长（毫秒） */
+  totalMs: number;
+}
+
+/** 剪贴板贴图结果的反馈语气（HUD 直接按它渲染动作附近的反馈区） */
+export type ClipboardPinTone = 'success' | 'warning' | 'danger' | 'info';
+
+/** 从剪贴板贴图的结果：托盘入口与 HUD 入口共用同一份文案 */
+export interface ClipboardPinResult {
+  ok: boolean;
+  /** 用户主动取消（超大图片对话框点了取消）：不算失败，不弹任何提示 */
+  canceled?: boolean;
+  tone: ClipboardPinTone;
+  message: string;
+}
+
 /** OCR 识别结果（主进程推回发起识别的遮罩） */
 export interface OcrResultPayload {
   ok: boolean;
