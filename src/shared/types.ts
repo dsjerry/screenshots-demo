@@ -185,11 +185,26 @@ export interface HistoryEntryInfo {
   app?: string;
 }
 
-/** 历史快照：列表元数据 + 版本号 + 需要提示用户的异常（如索引损坏已恢复） */
+/** 历史保留策略与当前用量（HUD 底部说明 / 历史窗口顶栏 / 设置页共用） */
+export interface HistoryStats {
+  retention: HistoryRetention;
+  /** 当前条目数 */
+  count: number;
+  /** 当前策略的张数上限（关闭模式为 0） */
+  maxEntries: number;
+  /** 当前条目占用的字节数 */
+  usedBytes: number;
+  /** 字节上限（仅持久化模式有；会话 / 关闭模式为 0） */
+  maxBytes: number;
+}
+
+/** 历史快照：列表元数据 + 版本号 + 策略用量 + 需要提示用户的异常（如索引损坏已恢复） */
 export interface HistorySnapshot {
   /** 单调递增版本号；与 history:changed 的 version 对齐，用于丢弃陈旧请求 */
   version: number;
   entries: HistoryEntryInfo[];
+  /** 保留策略与用量：`history:changed` 只带版本，策略切换后渲染端重拉快照即可拿到新值 */
+  stats: HistoryStats;
   /** 索引损坏已备份恢复 / 目录清理失败等需要提示的情况；正常时缺省 */
   notice?: string;
 }
@@ -210,7 +225,33 @@ export interface HistoryActionResult {
   path?: string;
 }
 
-export type HistoryActionKind = 'copy' | 'pin' | 'save' | 'delete';
+export type HistoryActionKind = 'copy' | 'pin' | 'save' | 'delete' | 'edit';
+
+/** 历史预览请求：按预览区尺寸取适配位图（长图按宽度适配以便滚动查看） */
+export interface HistoryPreviewPayload {
+  id: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+/** 历史预览结果：失败时给出可区分原因（条目已删 / 图片文件已失效） */
+export interface HistoryPreviewResult {
+  ok: boolean;
+  /** 适配后的图片 dataURL */
+  url?: string;
+  /** 原图完整尺寸（界面展示与长图说明用） */
+  width: number;
+  height: number;
+  error?: string;
+}
+
+/** 主进程回报的全局快捷键生效状态（启动 / 修改时注册失败也要让用户看得见） */
+export interface HotkeyStatusPayload {
+  /** 设置里保存的 accelerator */
+  hotkey: string;
+  /** 是否真的注册成功（被其他程序占用时为 false） */
+  active: boolean;
+}
 
 /** 主进程广播给渲染端的应用级提示（如「图片已复制，历史保存失败」） */
 export interface AppNoticePayload {

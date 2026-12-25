@@ -32,6 +32,11 @@ let pendingMainWindowShow = false;
 /** 面板刚因失焦自动收起的时刻：托盘点击会先夺走焦点，用它区分「再点一下 = 收起」 */
 let lastBlurHideAt = 0;
 
+/** HUD 首屏高度（DIP）：实际高度由渲染端按当前页内容上报（见 resizeHud） */
+const HUD_WIDTH = 400;
+const HUD_MIN_HEIGHT = 240;
+let hudHeight = 336;
+
 const isDev = !!MAIN_WINDOW_VITE_DEV_SERVER_URL;
 
 type NativeLiquidGlass = {
@@ -82,8 +87,8 @@ function createMainWindow(): void {
       : { backgroundColor: '#16181d' };
 
   mainWindow = new BrowserWindow({
-    width: 400,
-    height: 640,
+    width: HUD_WIDTH,
+    height: hudHeight,
     show: false,
     title: '截图工具',
     resizable: false,
@@ -160,17 +165,42 @@ function positionNearTray(): void {
   const trayBounds = getTrayBounds();
   if (!trayBounds || trayBounds.width === 0) return;
   const { width, height } = mainWindow.getBounds();
-  const display = screen.getDisplayNearestPoint({
-    x: trayBounds.x + Math.round(trayBounds.width / 2),
-    y: trayBounds.y + Math.round(trayBounds.height / 2),
-  });
+  const display = trayDisplay(trayBounds) ?? screen.getPrimaryDisplay();
   const wa = display.workArea;
   let x = Math.round(trayBounds.x + trayBounds.width / 2 - width / 2);
   x = Math.max(wa.x, Math.min(x, wa.x + wa.width - width));
   // mac 菜单栏 / 顶部任务栏的图标整体在 workArea 上方；Windows 任务栏默认在底部
   const trayAtTop = trayBounds.y + trayBounds.height <= wa.y + 2;
   const y = trayAtTop ? wa.y : wa.y + wa.height - height;
-  mainWindow.setPosition(x, y, false);
+  mainWindow.setPosition(x, Math.max(wa.y, y), false);
+}
+
+/** 托盘图标所在的显示器（拿不到托盘位置时返回 null） */
+function trayDisplay(trayBounds: Electron.Rectangle | null): Electron.Display | null {
+  if (!trayBounds || trayBounds.width === 0) return null;
+  return screen.getDisplayNearestPoint({
+    x: trayBounds.x + Math.round(trayBounds.width / 2),
+    y: trayBounds.y + Math.round(trayBounds.height / 2),
+  });
+}
+
+/**
+ * HUD 高度变化（首页 / 设置页切换或内容增删）：只改窗口高度与锚点。
+ * 隐藏时不重新定位 —— 否则下次弹出前的预排会因托盘位置变化而「弹跳」；
+ * 真正显示时 presentMainWindow 会再按托盘位置锚一次。
+ */
+function resizeHud(win: BrowserWindow, rawHeight: number): void {
+  if (win !== mainWindow || !Number.isFinite(rawHeight)) return;
+  const trayBounds = getTrayBounds();
+  const wa = (trayDisplay(trayBounds) ?? screen.getPrimaryDisplay()).workArea;
+  // 最多占满可用工作区（上下各留 8px 余量），超出部分由页面内部滚动
+  const maxHeight = Math.max(HUD_MIN_HEIGHT, wa.height - 16);
+  const height = Math.min(Math.max(HUD_MIN_HEIGHT, Math.round(rawHeight)), maxHeight);
+  hudHeight = height;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getBounds();
+  if (bounds.height !== height) mainWindow.setBounds({ ...bounds, height }, false);
+  if (mainWindow.isVisible()) positionNearTray();
 }
 
 function showMainWindow(): void {
@@ -382,6 +412,22 @@ function applyHotkey(acc: string): boolean {
   return true;
 }
 
+/** 当前全局快捷键是否真的生效（启动注册失败 / 被其他程序占用时为 false） */
+async function getHotkeyStatus(): Promise<{ hotkey: string; active: boolean }> {
+  const settings = await getSettings();
+  const active = !!currentHotkey && currentHotkey === settings.hotkey && globalShortcut.isRegistered(currentHotkey);
+  return { hotkey: settings.hotkey, active };
+}
+
+/**
+ * 延迟截图：托盘「5 秒后截图」与 HUD 下拉共用。
+ * 工作包 4 会把这里换成「单一截止时间 + 任务编号 + 可取消倒计时（托盘菜单与 HUD 同步）」；
+ * 本包只保留既有 setTimeout 行为，但调用入口已收在这里。
+ */
+function scheduleDelayedSnip(ms: number): void {
+  setTimeout(() => requestSnip(false), ms);
+}
+
 app.whenReady().then(async () => {
   // 双开的那个实例：等待退出的过程中不再创建任何窗口 / 托盘
   if (!gotLock) return;
@@ -406,6 +452,9 @@ app.whenReady().then(async () => {
       if (process.platform !== 'darwin' || !mainWindow || mainWindow.isDestroyed() || !mainWindowReady) return;
       applyMacLiquidGlass(mainWindow, transparency);
     },
+    getHotkeyStatus,
+    resizeHud,
+    snipDelayed: scheduleDelayedSnip,
   });
 
   // 错误提示没有可见窗口承载时弹主面板显示；历史窗口打开时由历史窗口显示
@@ -422,9 +471,7 @@ app.whenReady().then(async () => {
 
   createTray({
     onSnip: () => requestSnip(false),
-    onSnipDelay: (ms) => {
-      setTimeout(() => requestSnip(false), ms);
-    },
+    onSnipDelay: (ms) => scheduleDelayedSnip(ms),
     onRecord: () => startRecordFlow(),
     onShowMain: () => showMainWindow(),
     onToggleMain: () => toggleMainWindow(),

@@ -25,6 +25,7 @@ export const CH = {
   settingsPickDir: 'settings:pickDir',
   historyBoot: 'history:boot',
   historyThumb: 'history:thumb',
+  historyPreview: 'history:preview',
   historyAction: 'history:action',
   historyOpen: 'history:open',
   historyChanged: 'history:changed',
@@ -32,4 +33,12 @@ export const CH = {
   appState: 'app:state',
   appNotice: 'app:notice',
   appStartSnip: 'app:startSnip',
+  /** HUD「录制」按钮：进入现有 startRecordFlow（框选后移交录制） */
+  appStartRecord: 'app:startRecord',
+  /** 延迟截图（HUD 下拉与托盘共用；工作包 4 在此扩展为可取消倒计时） */
+  appSnipDelay: 'app:snipDelay',
+  /** 当前全局快捷键是否真正注册成功（设置页未生效提示用） */
+  appHotkeyStatus: 'app:hotkeyStatus',
+  /** HUD 页面高度变化：主进程调整窗口高度并按托盘重新锚定 */
+  hudResize: 'hud:resize',
 } as const;

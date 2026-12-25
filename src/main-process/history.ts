@@ -3,15 +3,19 @@ import path from 'node:path';
 import { toBlob } from 'electron-snip/utils';
 import { forwardRendererLogs } from './renderer-log';
 import { getSettings } from './settings';
-import { HistoryStore } from './history-core';
-import type { HistoryActionResult, HistoryWriteResult } from './history-core';
+import { HistoryStore, PERSIST_MAX_BYTES, PERSIST_MAX_ENTRIES, SESSION_MAX } from './history-core';
+import type { HistoryActionResult, HistorySnapshotData, HistoryWriteResult } from './history-core';
+import { fitPreviewSize } from '../shared/history-view';
 import { CH } from '../shared/channels';
 import type {
   HistoryActionKind,
   HistoryChangePayload,
   HistoryEntryInfo,
+  HistoryPreviewPayload,
+  HistoryPreviewResult,
   HistoryRetention,
   HistorySnapshot,
+  HistoryStats,
 } from '../shared/types';
 
 /**
@@ -166,8 +170,33 @@ export async function commitRetentionSwitch(prev: HistoryRetention, next: Histor
 
 export async function historySnapshot(): Promise<HistorySnapshot> {
   await initHistory();
-  const snapshot = await getStore().snapshot();
-  return snapshot satisfies HistorySnapshot;
+  const data = await getStore().snapshot();
+  const policy = (await getSettings()).historyRetention;
+  const snapshot: HistorySnapshot = {
+    version: data.version,
+    entries: data.entries,
+    stats: toStats(policy, data),
+  };
+  if (data.notice !== undefined) snapshot.notice = data.notice;
+  return snapshot;
+}
+
+/** 按当前保留策略 + 已存储量拼出统计（上限常量与存储核心同源） */
+function toStats(policy: HistoryRetention, data: HistorySnapshotData): HistoryStats {
+  const count = data.entries.length;
+  if (policy === 'off') {
+    return { retention: 'off', count, maxEntries: 0, usedBytes: data.totalBytes, maxBytes: 0 };
+  }
+  if (policy === 'session') {
+    return { retention: 'session', count, maxEntries: SESSION_MAX, usedBytes: data.totalBytes, maxBytes: 0 };
+  }
+  return {
+    retention: 'persistent',
+    count,
+    maxEntries: PERSIST_MAX_ENTRIES,
+    usedBytes: data.totalBytes,
+    maxBytes: PERSIST_MAX_BYTES,
+  };
 }
 
 /** 列表（兼容旧调用）：返回快照里的条目数组 */
@@ -182,6 +211,31 @@ export async function thumb(id: number): Promise<string> {
   const img = nativeImage.createFromBuffer(found.png);
   if (img.isEmpty()) return '';
   return img.resize({ width: Math.min(360, found.entry.width) }).toDataURL();
+}
+
+/**
+ * 按预览区尺寸取适配图（dataURL）。
+ * 长图按宽度适配、不压高度，交给渲染端在预览区里滚动看完整内容；
+ * 普通图等比缩进预览区。失败时给出可区分原因（历史已删 / 图片文件已失效）。
+ */
+export async function preview(payload: HistoryPreviewPayload): Promise<HistoryPreviewResult> {
+  await initHistory();
+  const found = await getStore().getEntry(payload.id);
+  if (!found) return { ok: false, width: 0, height: 0, error: '历史记录已不存在' };
+  const { entry, png } = found;
+  if (!png || png.byteLength === 0) {
+    return { ok: false, width: entry.width, height: entry.height, error: '图片文件已失效' };
+  }
+  const img = nativeImage.createFromBuffer(png);
+  if (img.isEmpty()) {
+    return { ok: false, width: entry.width, height: entry.height, error: '图片文件已失效' };
+  }
+  const target = fitPreviewSize(entry.width, entry.height, payload.maxWidth, payload.maxHeight);
+  const out =
+    target.width === entry.width && target.height === entry.height
+      ? img
+      : img.resize({ width: target.width, height: target.height, quality: 'good' });
+  return { ok: true, url: out.toDataURL(), width: entry.width, height: entry.height };
 }
 
 let historyWindow: BrowserWindow | null = null;
@@ -199,6 +253,8 @@ export function openHistoryWindow(): void {
   historyWindow = new BrowserWindow({
     width: 780,
     height: 560,
+    minWidth: 460,
+    minHeight: 360,
     title: '截图历史',
     autoHideMenuBar: true,
     webPreferences: {
@@ -255,6 +311,14 @@ export async function runAction(payload: { kind: HistoryActionKind; id: number }
       case 'pin': {
         const { getSnipper } = await import('./snip');
         await getSnipper().pinImage(new Uint8Array(png));
+        return { ok: true };
+      }
+      case 'edit': {
+        // 继续标注：复用长图的独立图片贴图 + 编辑模式（原标注已烘进像素，只能追加新图形）。
+        // 直接在主进程取完整 PNG，不经渲染端中转；取消编辑不影响原图与记录数，
+        // 再导出时按当前保留策略新增一条（原图仍可找回）。
+        const { getSnipper } = await import('./snip');
+        await getSnipper().pinImage(new Uint8Array(png), { editMode: true });
         return { ok: true };
       }
     }

@@ -65,6 +65,8 @@ export interface HistoryActionResult {
 export interface HistorySnapshotData {
   version: number;
   entries: HistoryListInfo[];
+  /** 当前条目占用字节数（上层据此拼「已用 / 上限」摘要） */
+  totalBytes: number;
   /** 需要提示用户的历史异常（索引损坏已备份恢复 / 目录清理失败等） */
   notice?: string;
 }
@@ -663,6 +665,7 @@ export class HistoryStore {
         if (e.app !== undefined) info.app = e.app;
         return info;
       }),
+      totalBytes: this.entries.reduce((sum, e) => sum + (Number.isFinite(e.size) ? e.size : 0), 0),
     };
     if (this.notice !== undefined) data.notice = this.notice;
     return data;

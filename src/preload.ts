@@ -32,6 +32,7 @@ const api: ScreenshotsApi = {
   history: {
     boot: () => ipcRenderer.invoke(CH.historyBoot),
     thumb: (id) => ipcRenderer.invoke(CH.historyThumb, id),
+    preview: (payload) => ipcRenderer.invoke(CH.historyPreview, payload),
     action: (payload) => ipcRenderer.invoke(CH.historyAction, payload),
     open: () => ipcRenderer.invoke(CH.historyOpen),
     onChanged: (cb) => on(CH.historyChanged, cb),
@@ -45,6 +46,10 @@ const api: ScreenshotsApi = {
     state: (cb) => on(CH.appState, cb),
     notice: (cb) => on(CH.appNotice, cb),
     startSnip: () => ipcRenderer.invoke(CH.appStartSnip),
+    startRecord: () => ipcRenderer.invoke(CH.appStartRecord),
+    snipDelay: (ms) => ipcRenderer.invoke(CH.appSnipDelay, ms),
+    hotkeyStatus: () => ipcRenderer.invoke(CH.appHotkeyStatus),
+    resizeHud: (height) => ipcRenderer.invoke(CH.hudResize, height),
   },
 };
 

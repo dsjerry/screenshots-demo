@@ -4,7 +4,10 @@ import type {
   HistoryActionKind,
   HistoryActionResult,
   HistoryChangePayload,
+  HistoryPreviewPayload,
+  HistoryPreviewResult,
   HistorySnapshot,
+  HotkeyStatusPayload,
   RecordActionPayload,
   RecordActionResult,
   RecordClickPayload,
@@ -58,7 +61,9 @@ export interface ScreenshotsApi {
     boot(): Promise<HistorySnapshot>;
     /** 单条缩略图（dataURL），按需拉取 */
     thumb(id: number): Promise<string>;
-    /** 复制 / 贴图 / 保存 / 删除；失败经 HistoryActionResult 返回 */
+    /** 按预览区尺寸取适配位图（长图按宽度适配，可滚动查看）；关闭预览后渲染端释放 */
+    preview(payload: HistoryPreviewPayload): Promise<HistoryPreviewResult>;
+    /** 复制 / 贴图 / 另存 / 删除 / 继续标注（edit）；失败经 HistoryActionResult 返回 */
     action(payload: { kind: HistoryActionKind; id: number }): Promise<HistoryActionResult>;
     /** 打开（或聚焦）历史窗口（面板「查看全部」） */
     open(): Promise<void>;
@@ -76,5 +81,13 @@ export interface ScreenshotsApi {
     /** 应用级提示（如历史写入失败），渲染端显示在可见的 status 区 */
     notice(cb: (payload: AppNoticePayload) => void): () => void;
     startSnip(): Promise<void>;
+    /** HUD「录制」：框选选区后移交录制流程（正在录制时只聚焦控制条） */
+    startRecord(): Promise<void>;
+    /** 延迟截图（毫秒）；HUD 下拉与托盘共用同一入口 */
+    snipDelay(ms: number): Promise<void>;
+    /** 当前全局快捷键是否真正注册成功 */
+    hotkeyStatus(): Promise<HotkeyStatusPayload>;
+    /** 报告 HUD 当前页高度（DIP）：主进程调整窗口高度并在可见时按托盘重新锚定 */
+    resizeHud(height: number): Promise<void>;
   };
 }

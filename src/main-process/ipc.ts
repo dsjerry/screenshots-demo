@@ -7,12 +7,14 @@ import type {
   RecordClickPayload,
   RecordExportPayload,
   HistoryActionKind,
+  HistoryPreviewPayload,
+  HotkeyStatusPayload,
   SettingsPatch,
   Shape,
 } from '../shared/types';
 import { getSettings, setSettings } from './settings';
 import * as history from './history';
-import { beginSnip, getSnipper, installScrollAction } from './snip';
+import { beginSnip, getSnipper, installScrollAction, startRecordFlow } from './snip';
 import {
   onRecordAction,
   onRecordClick,
@@ -31,6 +33,12 @@ export interface AppContext {
   applyHotkey(acc: string): boolean;
   /** 应用 Liquid Glass 染色强度 */
   applyGlassTransparency(transparency: number): void;
+  /** 当前全局快捷键是否真的注册成功（启动 / 修改失败要让用户看得见） */
+  getHotkeyStatus(): Promise<HotkeyStatusPayload>;
+  /** HUD 页面高度变化：调整主窗口高度并在可见时按托盘重新锚定（隐藏时不重排） */
+  resizeHud(win: BrowserWindow, height: number): void;
+  /** 延迟 N 毫秒后截图（HUD 下拉与托盘共用；暂由调用方提交，工作包 4 改成可取消任务） */
+  snipDelayed(ms: number): void;
 }
 
 export function registerIpc(ctx: AppContext): void {
@@ -84,6 +92,7 @@ export function registerIpc(ctx: AppContext): void {
   // -------------------------------------------------------- 截图历史
   ipcMain.handle(CH.historyBoot, () => history.historySnapshot());
   ipcMain.handle(CH.historyThumb, (_event, id: number) => history.thumb(id));
+  ipcMain.handle(CH.historyPreview, (_event, payload: HistoryPreviewPayload) => history.preview(payload));
   ipcMain.handle(CH.historyAction, (_event, payload: { kind: HistoryActionKind; id: number }) =>
     history.runAction(payload),
   );
@@ -108,6 +117,33 @@ export function registerIpc(ctx: AppContext): void {
       return;
     }
     return beginSnip();
+  });
+
+  // HUD「录制」：直接进入现有 startRecordFlow（框选后移交录制），录制中只聚焦控制条
+  ipcMain.handle(CH.appStartRecord, () => {
+    if (isRecording()) {
+      focusRecordingBar();
+      return;
+    }
+    startRecordFlow();
+  });
+
+  // 延迟截图：只接受界面提供的 3 / 5 / 10 秒，避免渲染端传入任意值
+  ipcMain.handle(CH.appSnipDelay, (_event, ms: number) => {
+    const delay = Number(ms);
+    if (delay !== 3000 && delay !== 5000 && delay !== 10000) {
+      console.warn(`[app] 忽略不支持的延迟截图时长：${String(ms)}`);
+      return;
+    }
+    ctx.snipDelayed(delay);
+  });
+
+  ipcMain.handle(CH.appHotkeyStatus, () => ctx.getHotkeyStatus());
+
+  // HUD 高度变化：只接受主窗口自己上报
+  ipcMain.handle(CH.hudResize, (event, height: number) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win) ctx.resizeHud(win, height);
   });
 
   // -------------------------------------------------------- 录屏 / GIF
