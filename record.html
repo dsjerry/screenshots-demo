@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -18,17 +18,35 @@
     <div class="bar">
       <div class="bar-main">
         <div class="status">
-          <span id="time">00:00</span>
-          <span id="hint">录制中</span>
+          <div class="status-line">
+            <span id="phase-label" class="phase-label">录制中</span>
+            <span id="time" class="time">00:00</span>
+          </div>
+          <div class="status-line secondary">
+            <span id="dims" class="dims"></span>
+            <span id="hint" class="hint">准备录制…</span>
+          </div>
         </div>
         <div class="actions">
           <button id="pause" type="button" title="暂停 / 继续（Ctrl+Shift+P）">暂停</button>
           <button id="zoom" type="button" title="录制期间画标注">标注</button>
           <button id="stop" type="button" class="primary" title="停止并导出">停止</button>
-          <button id="cancel" type="button" class="danger" title="放弃录制（Esc 会先确认）">取消</button>
+          <button
+            id="more"
+            type="button"
+            class="more"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="更多操作"
+            title="更多操作"
+          ></button>
         </div>
       </div>
       <div id="notice" class="notice" hidden></div>
+      <!-- 更多菜单：放弃录制收在这里，避免与「停止」并排误触（窗口高度内浮层） -->
+      <div id="bar-menu" class="ui-menu bar-menu" role="menu" aria-label="更多操作" hidden>
+        <button id="cancel" type="button" class="ui-menu-item is-danger" role="menuitem">放弃录制</button>
+      </div>
     </div>
 
     <div id="result" class="result" hidden>
@@ -47,7 +65,7 @@
           <option value="mp4">MP4 视频</option>
           <option value="png-sequence">PNG 序列</option>
         </select>
-        <button id="copy" type="button" title="复制到剪贴板，并另存到设置的保存目录">复制并另存</button>
+        <button id="copy" type="button" class="primary" title="复制到剪贴板，并另存到设置的保存目录">复制并另存</button>
         <button id="save" type="button" title="弹保存对话框">保存</button>
         <button id="close" type="button" class="danger" title="关闭（Esc 会先确认）">关闭</button>
       </div>

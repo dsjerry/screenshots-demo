@@ -6,6 +6,7 @@ import { buildMp4 } from 'electron-snip/record/mp4';
 import { encodeGif } from '../shared/gif';
 import { capacityAdvice, retainedSpan, stopReasonLabel } from '../shared/record-budget';
 import { truncateMiddle } from '../shared/text';
+import { mountIcon } from '../shared/icons';
 import { dedupeFrames, quantize } from './quantize';
 import type {
   Point,
@@ -246,13 +247,19 @@ function startInkLayer(): void {
  */
 function startBar(): void {
   const timeEl = document.getElementById('time') as HTMLSpanElement;
+  const phaseLabelEl = document.getElementById('phase-label') as HTMLSpanElement;
+  const dimsEl = document.getElementById('dims') as HTMLSpanElement;
   const hintEl = document.getElementById('hint') as HTMLSpanElement;
   const noticeEl = document.getElementById('notice') as HTMLDivElement;
   const statusEl = document.querySelector('.bar .status') as HTMLDivElement;
+  const barEl = document.querySelector('.bar') as HTMLDivElement;
   const pauseBtn = document.getElementById('pause') as HTMLButtonElement;
   const zoomBtn = document.getElementById('zoom') as HTMLButtonElement;
   const stopBtn = document.getElementById('stop') as HTMLButtonElement;
+  const moreBtn = document.getElementById('more') as HTMLButtonElement;
+  const barMenu = document.getElementById('bar-menu') as HTMLDivElement;
   const cancelBtn = document.getElementById('cancel') as HTMLButtonElement;
+  mountIcon(moreBtn, 'moreHorizontal');
 
   const resultEl = document.getElementById('result') as HTMLDivElement;
   const resultTitleEl = document.getElementById('result-title') as HTMLSpanElement;
@@ -323,9 +330,11 @@ function startBar(): void {
   const renderStatus = (): void => {
     timeEl.textContent = fmt(elapsed);
     statusEl.classList.toggle('is-recording', phase === 'recording');
-    const size = status ? `${status.width}×${status.height}` : '';
+    // 第一行：状态 + 计时；第二行：尺寸 + 息（窄空间优先省略尺寸，见 record.css 容器查询）
+    phaseLabelEl.textContent = phase === 'recording' ? '录制中' : phase === 'paused' ? '已暂停' : '已停止';
+    dimsEl.textContent = status && status.width > 0 ? `${status.width} × ${status.height}` : '';
     if (phase === 'paused') {
-      hintEl.textContent = '已暂停（暂停不计入时长）';
+      hintEl.textContent = '暂停不计入时长';
     } else if (phase === 'stopped') {
       hintEl.textContent = '录制已停止';
     } else if (status?.nearLimit) {
@@ -335,7 +344,7 @@ function startBar(): void {
       hintEl.textContent = '准备录制…';
     } else {
       const cap = status?.budget ? ` · 上限 ${fmt(status.budget.estimatedMs)}` : '';
-      hintEl.textContent = `${size} · ${status?.frames ?? 0} 帧${cap}`;
+      hintEl.textContent = `${status?.frames ?? 0} 帧${cap}`;
     }
     // 说明行：单屏限制 + 预计容量偏小时的缩小选区建议
     const notice = phase === 'stopped' ? '' : capacityNotice(status);
@@ -408,11 +417,46 @@ function startBar(): void {
     closeConfirm();
     void act({ kind: 'cancel' });
   });
-  cancelBtn.addEventListener('click', openConfirm);
-  closeBtn.addEventListener('click', openConfirm);
+  closeBtn.addEventListener('click', () => openConfirm());
+
+  // ---------------------------------------------------------- 更多菜单
+  // 「放弃录制」收在这里，避免与停止并排误触；菜单浮在控制条内（窗口只有 96px 高）
+  const openBarMenu = (): void => {
+    if (!barMenu.hidden) return;
+    barMenu.hidden = false;
+    moreBtn.setAttribute('aria-expanded', 'true');
+    cancelBtn.focus();
+  };
+
+  const closeBarMenu = (restoreFocus = false): void => {
+    if (barMenu.hidden) return;
+    barMenu.hidden = true;
+    moreBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) moreBtn.focus();
+  };
+
+  moreBtn.addEventListener('click', () => {
+    if (barMenu.hidden) openBarMenu();
+    else closeBarMenu();
+  });
+
+  cancelBtn.addEventListener('click', () => {
+    closeBarMenu();
+    openConfirm();
+  });
+
+  // 点控制条其它位置先收菜单（不直接触发放弃，放弃仍走菜单项 + 确认弹层）
+  barEl.addEventListener('pointerdown', (event) => {
+    if (barMenu.hidden) return;
+    const target = event.target as Node;
+    if (!barMenu.contains(target) && !moreBtn.contains(target)) closeBarMenu();
+  });
 
   // 系统关闭请求（Alt+F4 等）：主进程拦下后转到这里，同样先确认
-  window.api.recorder.closeRequest(() => openConfirm());
+  window.api.recorder.closeRequest(() => {
+    closeBarMenu();
+    openConfirm();
+  });
 
   window.addEventListener('keydown', (event) => {
     // 文字输入框在打字时不吃快捷键（与遮罩工具条同一规则）
@@ -420,6 +464,11 @@ function startBar(): void {
     const mod = event.ctrlKey || event.metaKey;
     if (event.key === 'Escape') {
       event.preventDefault();
+      // 菜单 > 确认弹层 > 标注模式 > 放弃确认，逐层收
+      if (!barMenu.hidden) {
+        closeBarMenu(true);
+        return;
+      }
       if (confirming) {
         closeConfirm();
         return;
@@ -465,6 +514,7 @@ function startBar(): void {
 
   const showResult = (): void => {
     resultEl.hidden = false;
+    closeBarMenu();
     if (inking) void setInking(false);
     if (resultRendered) return;
     resultRendered = true;

@@ -1,11 +1,23 @@
+@import '../styles/ui.css';
+
 /* 隐藏属性必须压过组件自己的 display（如 .bar 的 flex），否则标注层里控制条会被错误地显示出来 */
 [hidden] {
   display: none !important;
 }
 
-/* 录制控制条：与长图控制条同一套磨砂玻璃语言（半透明 + 圆角 + 小投影）。
-   窗口本体比可视区大 8px（body padding），给圆角与投影留呼吸空间；
-   整条是系统拖拽区，按钮显式退出（见 .actions button）。 */
+/*
+ * 录制控制条（§5.4）：深色半透明表面（透出背后录制画面）+ 共用设计 token。
+ * 窗口本体比可视区大 8px（body padding），给圆角与投影留呼吸空间；
+ * 整条是系统拖拽区，按钮 / 菜单显式退出（-webkit-app-region: no-drag）。
+ *
+ * 注意：Windows 上不要用 backdrop-filter —— 它会把透明窗口的合成面变成不透明。
+ */
+
+:root {
+  --surface-menu: rgba(18, 22, 30, 0.96);
+  --control-bg: rgba(255, 255, 255, 0.1);
+  --control-bg-hover: rgba(255, 255, 255, 0.18);
+}
 
 html,
 body {
@@ -19,29 +31,35 @@ body {
   width: 100vw;
   height: 100vh;
   padding: 8px;
-  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-primary);
   user-select: none;
   -webkit-user-select: none;
 }
 
 .bar {
+  position: relative;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   height: 100%;
   padding: 4px 12px;
-  /* 半透明底直接透出背后的录制画面；这里同样不能用 backdrop-filter ——
-     Windows 上它会把透明窗口的合成面变成不透明 */
-  background: rgba(18, 20, 24, 0.76);
+  /* 深色半透明底：alpha ≥ 0.8 才能在亮画面（纯白录制内容）上保住文字对比度 */
+  background: rgba(18, 20, 24, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-  color: #d7dade;
+  color: var(--text-primary);
   font-size: 12px;
+  line-height: 18px;
   -webkit-app-region: drag;
   app-region: drag;
+  /* 容器查询：空间窄时优先省略尺寸（第二行） */
+  container-type: inline-size;
 }
 
 .bar-main {
@@ -55,46 +73,53 @@ body {
 .status {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  flex: 1;
   min-width: 0;
 }
 
-/* 计时器用等宽数字，避免每秒刷时长时数字宽度跳动 */
-#time {
-  font-size: 15px;
+.status-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-line.secondary {
+  align-items: center;
+  gap: 6px;
+}
+
+.phase-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* 计时：16px 等宽数字（设计 token），跳动时宽度不变 */
+.time {
+  font-family: var(--font-digits);
+  font-size: 16px;
+  line-height: 20px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
-}
-
-#hint {
-  font-size: 11px;
-  color: rgba(215, 218, 222, 0.75);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-/* 第二行说明：单屏限制 / 预计容量建议（不挤占尺寸与帧数行） */
-.notice {
-  font-size: 10px;
-  line-height: 1.3;
-  color: #f0b95b;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 录制中的红点：纯视觉，不参与点击 */
-.status.is-recording #hint::before {
+/* 录制中的红点：配计时文本，纯视觉、不参与点击 */
+.status.is-recording .phase-label::before {
   content: '';
   display: inline-block;
   width: 7px;
   height: 7px;
-  margin-right: 5px;
   border-radius: 50%;
-  background: #ff3b30;
-  vertical-align: middle;
+  background: var(--tone-danger);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
@@ -108,50 +133,146 @@ body {
   }
 }
 
+.dims {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 第二行的状态 / 帧数 / 近上限提示（空间不足时省略，不挤掉计时与停止） */
+.hint {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 容量建议 / 单屏限制（第三行，极小字号） */
+.notice {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tone-warning);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 窄空间优先省略尺寸 */
+@container (max-width: 400px) {
+  .dims {
+    display: none;
+  }
+}
+
 .actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 6px;
 }
 
 .actions button,
 .result-actions button,
 .result-actions select {
-  height: 26px;
+  box-sizing: border-box;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #d7dade;
-  font-family: inherit;
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
   font-size: 12px;
+  line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
   -webkit-app-region: no-drag;
   app-region: no-drag;
+  transition:
+    background var(--motion-hover) ease,
+    color var(--motion-hover) ease;
 }
 
-.actions button:hover,
-.result-actions button:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+.actions button:hover:not(:disabled),
+.result-actions button:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+  color: var(--text-primary);
+}
+
+.actions button:disabled,
+.result-actions button:disabled,
+.result-actions select:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .actions button.is-on {
-  background: #2f6fed;
-  border-color: #5b8df5;
-  color: #ffffff;
+  background: var(--action-primary);
+  border-color: var(--focus-ring);
+  color: var(--action-primary-text);
 }
 
-.actions button.primary {
-  background: rgba(47, 111, 237, 0.9);
-  color: #ffffff;
+.actions button.primary,
+.result-actions button.primary,
+.confirm-actions button.primary {
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  font-weight: 600;
+}
+
+.actions button.primary:hover:not(:disabled),
+.result-actions button.primary:hover:not(:disabled),
+.confirm-actions button.primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
 }
 
 .actions button.danger:hover,
-.result-actions button.danger:hover {
-  background: rgba(255, 59, 48, 0.85);
-  color: #ffffff;
+.result-actions button.danger:hover,
+.confirm-actions button.danger:hover {
+  background: rgba(255, 130, 124, 0.22);
+  color: var(--tone-danger);
+}
+
+/* 更多按钮：图标点击区 28×28 */
+.actions button.more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--icon-hit);
+  width: var(--icon-hit);
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.actions button.more:hover,
+.actions button.more[aria-expanded='true'] {
+  color: var(--text-primary);
+}
+
+/* 更多菜单：浮在控制条内（窗口高度只有 96px，不向下展开） */
+.bar-menu {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 30;
+  min-width: 132px;
+  padding: var(--space-1);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.bar-menu .ui-menu-item {
+  min-height: var(--icon-hit);
+  font-size: 13px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 /* ---------------- 停止后的导出面板 ----------------
@@ -162,20 +283,17 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   padding: 8px 12px;
-  background: rgba(18, 20, 24, 0.92);
+  background: rgba(18, 20, 24, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 10px;
-  color: #d7dade;
+  border-radius: var(--radius-card);
+  color: var(--text-primary);
   font-size: 12px;
+  line-height: 18px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   -webkit-app-region: drag;
   app-region: drag;
-}
-
-.result[hidden] {
-  display: none;
 }
 
 .result-head {
@@ -186,14 +304,17 @@ body {
 }
 
 #result-title {
-  font-size: 13px;
+  flex: none;
+  font-size: 16px;
+  line-height: 22px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 #result-info {
-  font-size: 11px;
-  color: rgba(215, 218, 222, 0.7);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -209,8 +330,9 @@ body {
 
 #result-retained {
   min-width: 0;
-  font-size: 11px;
-  color: rgba(215, 218, 222, 0.85);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -219,14 +341,15 @@ body {
 #reveal {
   flex: none;
   margin-left: auto;
-  height: 18px;
+  height: 22px;
   padding: 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #d7dade;
-  font-family: inherit;
-  font-size: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
   -webkit-app-region: no-drag;
@@ -234,86 +357,83 @@ body {
 }
 
 #reveal:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
+  background: var(--control-bg-hover);
 }
 
-/* 导出进度 / 结果 / 错误（可见的两行结果区） */
+/* 导出进度 / 结果 / 错误（可见的结果区） */
 .result-msg {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  min-height: 28px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: rgba(215, 218, 222, 0.8);
+  min-height: 32px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
   overflow: hidden;
 }
 
 .result[data-tone='ok'] .result-msg {
-  color: #7bd88f;
+  color: var(--tone-success);
 }
 
 .result[data-tone='warn'] .result-msg {
-  color: #f0b95b;
+  color: var(--tone-warning);
 }
 
 .result[data-tone='error'] .result-msg {
-  color: #ff6b5e;
+  color: var(--tone-danger);
 }
 
 .result-note {
-  font-size: 10px;
-  line-height: 1.3;
-  color: rgba(215, 218, 222, 0.52);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
 }
 
 .result-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
 .result-actions select {
   /* 下拉要和按钮一样高，否则整行不在一条基线上 */
-  height: 26px;
+  height: 28px;
   padding: 0 4px;
   color-scheme: dark;
-}
-
-.result-actions button:disabled,
-.result-actions select:disabled {
-  opacity: 0.45;
-  cursor: default;
+  background: var(--control-bg);
 }
 
 /* ---------------- 「继续 / 放弃录制」确认弹层 ---------------- */
 .confirm {
   position: absolute;
   inset: 8px;
-  z-index: 30;
+  z-index: 40;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
-  padding: 4px 12px;
-  background: rgba(18, 20, 24, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 10px;
-  color: #d7dade;
+  gap: 4px;
+  padding: 6px 12px;
+  background: rgba(18, 20, 24, 0.96);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  color: var(--text-primary);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
   -webkit-app-region: drag;
   app-region: drag;
 }
 
 .confirm-title {
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .confirm-desc {
-  font-size: 11px;
-  color: rgba(215, 218, 222, 0.75);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -326,14 +446,16 @@ body {
 }
 
 .confirm-actions button {
-  height: 26px;
+  box-sizing: border-box;
+  height: 28px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #d7dade;
-  font-family: inherit;
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
   font-size: 12px;
+  line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
   -webkit-app-region: no-drag;
@@ -341,18 +463,7 @@ body {
 }
 
 .confirm-actions button:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-}
-
-.confirm-actions button.primary {
-  background: rgba(47, 111, 237, 0.9);
-  color: #ffffff;
-}
-
-.confirm-actions button.danger:hover {
-  background: rgba(255, 59, 48, 0.85);
-  color: #ffffff;
+  background: var(--control-bg-hover);
 }
 
 /* ---------------- 录制期间的工具条 ----------------
@@ -379,4 +490,18 @@ body {
 
 #ink[hidden] {
   display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status.is-recording .phase-label::before {
+    animation: none;
+  }
+
+  .actions button,
+  .result-actions button,
+  .result-actions select,
+  .confirm-actions button,
+  #reveal {
+    transition: none;
+  }
 }
