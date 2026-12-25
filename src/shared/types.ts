@@ -276,7 +276,29 @@ export type RecordFormat = 'gif' | 'mp4' | 'png-sequence';
 /** 录制控制条的阶段：录制中 / 已暂停 / 已停止待导出 */
 export type RecordPhase = 'recording' | 'paused' | 'stopped';
 
-/** 主进程推给控制条的录制状态（帧数、时长、产物尺寸）。 */
+/** 录制为什么会停（用户手动停止是 `user`；提前停止必须在结果页说明原因）。 */
+export type RecordStopReason =
+  'user' | 'budget-bytes' | 'budget-frames' | 'budget-duration' | 'display-lost' | 'capture-failed';
+
+/** 录制容量预算（启动时按实际像素数算好，主进程闸门与结果页共用）。 */
+export interface RecordBudgetInfo {
+  /** 单帧原始 RGBA 字节数（物理像素，宽 × 高 × 4） */
+  frameBytes: number;
+  /** 原始帧字节预算 */
+  maxBytes: number;
+  /** 帧数上限 */
+  maxFrames: number;
+  /** 有效时长上限（毫秒，暂停不计） */
+  maxDurationMs: number;
+  /** 预算实际可容纳的帧数（= min(字节预算可容纳帧数, maxFrames)） */
+  capacityFrames: number;
+  /** 预计最多可录的帧数（开始前展示给用户） */
+  estimatedFrames: number;
+  /** 预计最多可录的有效时长（毫秒，开始前展示给用户） */
+  estimatedMs: number;
+}
+
+/** 主进程推给控制条的录制状态（帧数、时长、产物尺寸与预算占用）。 */
 export interface RecordStatusPayload {
   phase: RecordPhase;
   /** 已采集并编码的帧数 */
@@ -289,6 +311,16 @@ export interface RecordStatusPayload {
   /** 录制区域（虚拟屏 DIP），控制条据此摆放与标注坐标换算 */
   region: Rect;
   format: RecordFormat;
+  /** 容量预算（会话开始后一直有值） */
+  budget?: RecordBudgetInfo;
+  /** 已发送帧占用的原始字节数（= frames × frameBytes，不含在途帧） */
+  usedBytes?: number;
+  /** 接近容量上限（占用 ≥ 80%），控制条据此提示 */
+  nearLimit?: boolean;
+  /** 距离下一条限额还剩多少毫秒（按帧率折算） */
+  remainingMs?: number;
+  /** 停止原因（phase === 'stopped' 时有值） */
+  stopReason?: RecordStopReason;
 }
 
 /** 录制中叠加的标注快照（标注层渲染进程回传，主进程按收到时刻记进时间轴）。 */
@@ -327,6 +359,10 @@ export interface RecordActionResult {
   path?: string;
   /** 用户主动取消（不是失败） */
   canceled?: boolean;
+  /** copy 路径：是否同时写入默认保存目录（false = 已复制但另存失败） */
+  saved?: boolean;
+  /** png-sequence：实际写入的帧数（结果区如实告知生成了哪些文件） */
+  frames?: number;
 }
 
 /** 主 -> 录制控制条：一帧录制画面（按选区裁好的 RGBA，尺寸恒定） */

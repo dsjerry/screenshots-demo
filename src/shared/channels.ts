@@ -17,6 +17,8 @@ export const CH = {
   recordShapes: 'record:shapes',
   recordClick: 'record:click',
   recordTimeline: 'record:timeline',
+  recordReveal: 'record:reveal',
+  recordCloseRequest: 'record:closeRequest',
 
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
