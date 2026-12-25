@@ -4,12 +4,30 @@ import started from 'electron-squirrel-startup';
 import { CH } from './shared/channels';
 import { registerIpc } from './main-process/ipc';
 import { forwardRendererLogs } from './main-process/renderer-log';
-import { beginSnip, cancelSnip, ensureScreenAccess, getSnipper, initSnip, startRecordFlow } from './main-process/snip';
-import { cancelRecording } from './main-process/record-capture';
+import {
+  beginSnip,
+  cancelSnip,
+  ensureScreenAccess,
+  getSnipper,
+  initSnip,
+  isSnipActive,
+  startRecordFlow,
+} from './main-process/snip';
+import { cancelRecording, focusRecordingBar, isRecording } from './main-process/record-capture';
 import { createTray, destroyTray, getTrayBounds } from './main-process/tray';
 import { hideHudCatchers, setHudDismissCallback, showHudCatchers } from './main-process/hud-catcher';
 import { getSettings } from './main-process/settings';
-import { applyHistoryRetention, openHistoryWindow } from './main-process/history';
+import { initHistory, isHistoryWindowVisible, openHistoryWindow } from './main-process/history';
+import { notifyAppNotice, setNoticeHooks } from './main-process/notice';
+import { pinClipboardImage } from './main-process/clipboard-pin';
+import {
+  cancelDelayedSnip,
+  disposeDelayedSnip,
+  getDelayedSnipState,
+  initDelayedSnip,
+  scheduleDelayedSnip,
+} from './main-process/delayed-snip';
+import type { ClipboardPinResult, DelayStatePayload } from './shared/types';
 
 // macOS：纯菜单栏应用（Shottr 形态）—— 无 Dock 图标、不占 Cmd+Tab。
 // 必须在 ready 之前声明 accessory：ready（didFinishLaunching）之后再调
@@ -30,6 +48,13 @@ let mainWindowReady = false;
 let pendingMainWindowShow = false;
 /** 面板刚因失焦自动收起的时刻：托盘点击会先夺走焦点，用它区分「再点一下 = 收起」 */
 let lastBlurHideAt = 0;
+/** 剪贴板贴图的超大图片对话框打开期间：HUD 失焦不自动收起，否则模态框会跟着父窗一起消失 */
+let hudModalActive = false;
+
+/** HUD 首屏高度（DIP）：实际高度由渲染端按当前页内容上报（见 resizeHud） */
+const HUD_WIDTH = 400;
+const HUD_MIN_HEIGHT = 240;
+let hudHeight = 336;
 
 const isDev = !!MAIN_WINDOW_VITE_DEV_SERVER_URL;
 
@@ -81,8 +106,8 @@ function createMainWindow(): void {
       : { backgroundColor: '#16181d' };
 
   mainWindow = new BrowserWindow({
-    width: 400,
-    height: 640,
+    width: HUD_WIDTH,
+    height: hudHeight,
     show: false,
     title: '截图工具',
     resizable: false,
@@ -142,6 +167,7 @@ function createMainWindow(): void {
   // 托盘点击夺走焦点导致的收起由 toggleMainWindow 的 lastBlurHideAt 抑制
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (hudModalActive) return;
     if (isDev && mainWindow.webContents.isDevToolsFocused()) return;
     if (!mainWindow.isVisible()) return;
     lastBlurHideAt = Date.now();
@@ -159,17 +185,42 @@ function positionNearTray(): void {
   const trayBounds = getTrayBounds();
   if (!trayBounds || trayBounds.width === 0) return;
   const { width, height } = mainWindow.getBounds();
-  const display = screen.getDisplayNearestPoint({
-    x: trayBounds.x + Math.round(trayBounds.width / 2),
-    y: trayBounds.y + Math.round(trayBounds.height / 2),
-  });
+  const display = trayDisplay(trayBounds) ?? screen.getPrimaryDisplay();
   const wa = display.workArea;
   let x = Math.round(trayBounds.x + trayBounds.width / 2 - width / 2);
   x = Math.max(wa.x, Math.min(x, wa.x + wa.width - width));
   // mac 菜单栏 / 顶部任务栏的图标整体在 workArea 上方；Windows 任务栏默认在底部
   const trayAtTop = trayBounds.y + trayBounds.height <= wa.y + 2;
   const y = trayAtTop ? wa.y : wa.y + wa.height - height;
-  mainWindow.setPosition(x, y, false);
+  mainWindow.setPosition(x, Math.max(wa.y, y), false);
+}
+
+/** 托盘图标所在的显示器（拿不到托盘位置时返回 null） */
+function trayDisplay(trayBounds: Electron.Rectangle | null): Electron.Display | null {
+  if (!trayBounds || trayBounds.width === 0) return null;
+  return screen.getDisplayNearestPoint({
+    x: trayBounds.x + Math.round(trayBounds.width / 2),
+    y: trayBounds.y + Math.round(trayBounds.height / 2),
+  });
+}
+
+/**
+ * HUD 高度变化（首页 / 设置页切换或内容增删）：只改窗口高度与锚点。
+ * 隐藏时不重新定位 —— 否则下次弹出前的预排会因托盘位置变化而「弹跳」；
+ * 真正显示时 presentMainWindow 会再按托盘位置锚一次。
+ */
+function resizeHud(win: BrowserWindow, rawHeight: number): void {
+  if (win !== mainWindow || !Number.isFinite(rawHeight)) return;
+  const trayBounds = getTrayBounds();
+  const wa = (trayDisplay(trayBounds) ?? screen.getPrimaryDisplay()).workArea;
+  // 最多占满可用工作区（上下各留 8px 余量），超出部分由页面内部滚动
+  const maxHeight = Math.max(HUD_MIN_HEIGHT, wa.height - 16);
+  const height = Math.min(Math.max(HUD_MIN_HEIGHT, Math.round(rawHeight)), maxHeight);
+  hudHeight = height;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getBounds();
+  if (bounds.height !== height) mainWindow.setBounds({ ...bounds, height }, false);
+  if (mainWindow.isVisible()) positionNearTray();
 }
 
 function showMainWindow(): void {
@@ -344,6 +395,12 @@ function broadcastAppState(snipping: boolean): void {
   mainWindow.webContents.send(CH.appState, { snipping });
 }
 
+/** 延迟截图倒计时状态变化：推给 HUD（隐藏时也收，重新打开会再查一次） */
+function broadcastDelayState(state: DelayStatePayload | null): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(CH.appDelayChanged, state);
+}
+
 function focusMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
     mainWindow.focus();
@@ -353,25 +410,98 @@ function focusMainWindow(): void {
 /** 当前生效的全局快捷键（accelerator 字符串） */
 let currentHotkey = '';
 
+/**
+ * 请求开始截图 / 把焦点还给录制控制条。
+ *
+ * 正在录制或还有未导出的内容时，**绝不取消录制** —— 只把焦点还给控制条，
+ * 避免误按截图键把整段录制干掉；其余情况才重启截图会话。
+ */
+function requestSnip(restart: boolean): void {
+  // 立即截图与延迟截图互斥：清掉等待中的倒计时任务（正在录制时也一样）
+  cancelDelayedSnip();
+  if (isRecording()) {
+    focusRecordingBar();
+    return;
+  }
+  if (restart) cancelSnip('shortcut-restart');
+  void beginSnip();
+}
+
 /** 注册（替换）全局截图快捷键；失败返回 false 且保持原键不变。 */
 function applyHotkey(acc: string): boolean {
   if (currentHotkey) globalShortcut.unregister(currentHotkey);
-  const ok = globalShortcut.register(acc, () => {
-    // 截图进行中再次触发 → 干净地重启会话
-    cancelSnip('shortcut-restart');
-    void beginSnip();
-  });
+  const ok = globalShortcut.register(acc, () => requestSnip(true));
   if (!ok) {
     console.warn(`[app] 全局快捷键 ${acc} 注册失败，可能已被其他程序占用`);
-    if (currentHotkey)
-      globalShortcut.register(currentHotkey, () => {
-        cancelSnip('shortcut-restart');
-        void beginSnip();
-      });
+    if (currentHotkey) globalShortcut.register(currentHotkey, () => requestSnip(true));
     return false;
   }
   currentHotkey = acc;
   return true;
+}
+
+/** 当前全局快捷键是否真的生效（启动注册失败 / 被其他程序占用时为 false） */
+async function getHotkeyStatus(): Promise<{ hotkey: string; active: boolean }> {
+  const settings = await getSettings();
+  const active = !!currentHotkey && currentHotkey === settings.hotkey && globalShortcut.isRegistered(currentHotkey);
+  return { hotkey: settings.hotkey, active };
+}
+
+/**
+ * 延迟截图：托盘「5 秒后截图」与 HUD 下拉共用。
+ * 状态机在 `main-process/delayed-snip.ts`（单一截止时间 + 任务编号 + 可取消）：
+ * 到期前再查一次忙碌，休眠错过截止时间不抓屏，只提示重新开始。
+ * 当前正有录制 / 截图会话时直接报错（HUD 端就地展示，不用等 N 秒才知道）。
+ */
+function startDelayedSnip(ms: number): void {
+  if (isRecording()) throw new Error('正在录制，结束或停止录制后再使用延迟截图');
+  if (isSnipActive()) throw new Error('截图进行中，请先完成或取消当前截图');
+  scheduleDelayedSnip(ms);
+}
+
+/** 托盘菜单入口：延迟被拒时没有可返回的调用方，改用应用级提示承载原因 */
+function startDelayedSnipFromTray(ms: number): void {
+  try {
+    startDelayedSnip(ms);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[delay] 无法开始延迟截图：${message}`);
+    notifyAppNotice({ message, level: 'error' });
+  }
+}
+
+/**
+ * 从剪贴板贴图：托盘与 HUD 按钮共用。
+ * HUD 触发时把结果交给渲染端就近展示；托盘触发没有可返回的调用方，改用应用级提示
+ * （错误 / 警告在无可见窗口时由 notifyAppNotice 弹出 HUD 承载）。
+ */
+async function pinClipboardFrom(parent: BrowserWindow | null): Promise<ClipboardPinResult> {
+  return pinClipboardImage({
+    parentWindow: parent,
+    onModalActive: (active) => {
+      hudModalActive = active;
+    },
+  });
+}
+
+function pinClipboardFromTray(): void {
+  void pinClipboardFrom(null)
+    .then((result) => {
+      if (result.canceled) return;
+      // 失败用 error 级别才会在无可见窗口时把 HUD 弹出来承载文案；
+      // 已贴成功但带提醒（动图首帧 / 缩小）用 warn，不额外弹面板打断
+      const level =
+        !result.ok && (result.tone === 'danger' || result.tone === 'warning')
+          ? 'error'
+          : result.tone === 'warning'
+            ? 'warn'
+            : 'info';
+      notifyAppNotice({ message: result.message, level });
+    })
+    .catch((err: unknown) => {
+      console.error('[clipboard-pin] 托盘入口异常', err);
+      notifyAppNotice({ message: '从剪贴板贴图失败，请重试', level: 'error' });
+    });
 }
 
 app.whenReady().then(async () => {
@@ -392,22 +522,57 @@ app.whenReady().then(async () => {
     focusMainWindow,
   });
 
+  // 延迟截图状态机：到期重新检查忙碌；休眠错过截止时间只提示不抓屏
+  // （先于 registerIpc 初始化，避免渲染端在它就绪前查询倒计时状态）
+  initDelayedSnip({
+    onChange: broadcastDelayState,
+    onFire: () => requestSnip(false),
+    onAbort: (_reason, detail) => {
+      console.warn(`[delay] 延迟截图已取消：${detail}`);
+      notifyAppNotice({ message: detail, level: 'error' });
+    },
+    busyReason: () => {
+      if (isRecording()) return '正在录制，已取消延迟截图';
+      if (isSnipActive()) return '截图进行中，已取消延迟截图';
+      return null;
+    },
+  });
+
   registerIpc({
     applyHotkey,
     applyGlassTransparency: (transparency) => {
       if (process.platform !== 'darwin' || !mainWindow || mainWindow.isDestroyed() || !mainWindowReady) return;
       applyMacLiquidGlass(mainWindow, transparency);
     },
+    getHotkeyStatus,
+    resizeHud,
+    snipDelayed: startDelayedSnip,
+    cancelDelayedSnip: (expectedId) => cancelDelayedSnip(expectedId),
+    getDelayedSnipState,
+    pinClipboard: pinClipboardFrom,
   });
+
+  // 错误提示没有可见窗口承载时弹主面板显示；历史窗口打开时由历史窗口显示
+  setNoticeHooks({
+    reveal: () => showMainWindow(),
+    hasVisibleWindow: () =>
+      (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) || isHistoryWindowVisible(),
+  });
+
+  // 历史初始化尽早开始（启动 / 列表读取 / 首次写入共用同一个 Promise）
+  const historyReady = initHistory();
 
   createMainWindow();
 
   createTray({
-    onSnip: () => void beginSnip(),
-    onSnipDelay: (ms) => {
-      setTimeout(() => void beginSnip(), ms);
-    },
+    onSnip: () => requestSnip(false),
+    onSnipDelay: (ms) => startDelayedSnipFromTray(ms),
     onRecord: () => startRecordFlow(),
+    onPinClipboard: () => pinClipboardFromTray(),
+    getDelayState: () => getDelayedSnipState(),
+    onCancelSnipDelay: () => {
+      cancelDelayedSnip();
+    },
     onShowMain: () => showMainWindow(),
     onToggleMain: () => toggleMainWindow(),
     onHistory: () => openHistoryWindow(),
@@ -420,11 +585,8 @@ app.whenReady().then(async () => {
   // 设置里的全局快捷键（注册失败时 applyHotkey 内部回退旧键并告警）
   const settings = await getSettings();
   applyHotkey(settings.hotkey);
-  // 历史保留策略与磁盘对齐：上次以持久化退出、现在是非持久化的话，
-  // 启动即清盘（隐私原则：非持久化策略下不留任何盘上痕迹）
-  if (settings.historyRetention !== 'persistent') {
-    await applyHistoryRetention();
-  }
+  // 历史策略与磁盘对齐（非持久化启动即清盘；持久化恢复索引/残留文件）已在 initHistory 中排队
+  await historyReady;
 
   // macOS 没有「屏幕录制」权限时启动即引导授权，别等第一次截图截出壁纸才失败
   void ensureScreenAccess();
@@ -432,6 +594,8 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  // 退出清理延迟任务：做到点不会在退出过程中又弹一次遮罩
+  disposeDelayedSnip();
   // 先于窗口关闭阶段销毁：盾的 close 事件带 preventDefault，会卡住 quit
   hideHudCatchers();
   // 录制中途退出：控制条与标注层都是置顶窗，留着会变成关不掉的黑框

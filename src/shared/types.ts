@@ -185,7 +185,104 @@ export interface HistoryEntryInfo {
   app?: string;
 }
 
-export type HistoryActionKind = 'copy' | 'pin' | 'save' | 'delete';
+/** 历史保留策略与当前用量（HUD 底部说明 / 历史窗口顶栏 / 设置页共用） */
+export interface HistoryStats {
+  retention: HistoryRetention;
+  /** 当前条目数 */
+  count: number;
+  /** 当前策略的张数上限（关闭模式为 0） */
+  maxEntries: number;
+  /** 当前条目占用的字节数 */
+  usedBytes: number;
+  /** 字节上限（仅持久化模式有；会话 / 关闭模式为 0） */
+  maxBytes: number;
+}
+
+/** 历史快照：列表元数据 + 版本号 + 策略用量 + 需要提示用户的异常（如索引损坏已恢复） */
+export interface HistorySnapshot {
+  /** 单调递增版本号；与 history:changed 的 version 对齐，用于丢弃陈旧请求 */
+  version: number;
+  entries: HistoryEntryInfo[];
+  /** 保留策略与用量：`history:changed` 只带版本，策略切换后渲染端重拉快照即可拿到新值 */
+  stats: HistoryStats;
+  /** 索引损坏已备份恢复 / 目录清理失败等需要提示的情况；正常时缺省 */
+  notice?: string;
+}
+
+/** 主进程广播的历史变更事件：只带版本与受影响 ID，图片按需另取 */
+export interface HistoryChangePayload {
+  version: number;
+  /** 本版本新增 / 删除 / 淘汰的条目 ID；顺序或整表变化时以 history.boot() 快照为准 */
+  affectedIds: number[];
+}
+
+/** 历史条目操作结果：失败要让用户看得见，取消保存不算失败 */
+export interface HistoryActionResult {
+  ok: boolean;
+  error?: string;
+  canceled?: boolean;
+  /** 另存成功后的落盘绝对路径 */
+  path?: string;
+}
+
+export type HistoryActionKind = 'copy' | 'pin' | 'save' | 'delete' | 'edit';
+
+/** 历史预览请求：按预览区尺寸取适配位图（长图按宽度适配以便滚动查看） */
+export interface HistoryPreviewPayload {
+  id: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+/** 历史预览结果：失败时给出可区分原因（条目已删 / 图片文件已失效） */
+export interface HistoryPreviewResult {
+  ok: boolean;
+  /** 适配后的图片 dataURL */
+  url?: string;
+  /** 原图完整尺寸（界面展示与长图说明用） */
+  width: number;
+  height: number;
+  error?: string;
+}
+
+/** 主进程回报的全局快捷键生效状态（启动 / 修改时注册失败也要让用户看得见） */
+export interface HotkeyStatusPayload {
+  /** 设置里保存的 accelerator */
+  hotkey: string;
+  /** 是否真的注册成功（被其他程序占用时为 false） */
+  active: boolean;
+}
+
+/** 主进程广播给渲染端的应用级提示（如「图片已复制，历史保存失败」） */
+export interface AppNoticePayload {
+  message: string;
+  level?: 'info' | 'warn' | 'error';
+}
+
+/**
+ * 延迟截图倒计时状态（主进程广播 / HUD 查询共用）。
+ * 当前没有等待中的任务时整体为 null。
+ */
+export interface DelayStatePayload {
+  /** 任务编号：替换 / 取消后旧编号的回调与取消请求都会被忽略 */
+  taskId: number;
+  /** 查询 / 广播时刻距离截止还剩多少毫秒 */
+  remainingMs: number;
+  /** 本次倒计时总时长（毫秒） */
+  totalMs: number;
+}
+
+/** 剪贴板贴图结果的反馈语气（HUD 直接按它渲染动作附近的反馈区） */
+export type ClipboardPinTone = 'success' | 'warning' | 'danger' | 'info';
+
+/** 从剪贴板贴图的结果：托盘入口与 HUD 入口共用同一份文案 */
+export interface ClipboardPinResult {
+  ok: boolean;
+  /** 用户主动取消（超大图片对话框点了取消）：不算失败，不弹任何提示 */
+  canceled?: boolean;
+  tone: ClipboardPinTone;
+  message: string;
+}
 
 /** OCR 识别结果（主进程推回发起识别的遮罩） */
 export interface OcrResultPayload {
@@ -276,7 +373,29 @@ export type RecordFormat = 'gif' | 'mp4' | 'png-sequence';
 /** 录制控制条的阶段：录制中 / 已暂停 / 已停止待导出 */
 export type RecordPhase = 'recording' | 'paused' | 'stopped';
 
-/** 主进程推给控制条的录制状态（帧数、时长、产物尺寸）。 */
+/** 录制为什么会停（用户手动停止是 `user`；提前停止必须在结果页说明原因）。 */
+export type RecordStopReason =
+  'user' | 'budget-bytes' | 'budget-frames' | 'budget-duration' | 'display-lost' | 'capture-failed';
+
+/** 录制容量预算（启动时按实际像素数算好，主进程闸门与结果页共用）。 */
+export interface RecordBudgetInfo {
+  /** 单帧原始 RGBA 字节数（物理像素，宽 × 高 × 4） */
+  frameBytes: number;
+  /** 原始帧字节预算 */
+  maxBytes: number;
+  /** 帧数上限 */
+  maxFrames: number;
+  /** 有效时长上限（毫秒，暂停不计） */
+  maxDurationMs: number;
+  /** 预算实际可容纳的帧数（= min(字节预算可容纳帧数, maxFrames)） */
+  capacityFrames: number;
+  /** 预计最多可录的帧数（开始前展示给用户） */
+  estimatedFrames: number;
+  /** 预计最多可录的有效时长（毫秒，开始前展示给用户） */
+  estimatedMs: number;
+}
+
+/** 主进程推给控制条的录制状态（帧数、时长、产物尺寸与预算占用）。 */
 export interface RecordStatusPayload {
   phase: RecordPhase;
   /** 已采集并编码的帧数 */
@@ -289,6 +408,16 @@ export interface RecordStatusPayload {
   /** 录制区域（虚拟屏 DIP），控制条据此摆放与标注坐标换算 */
   region: Rect;
   format: RecordFormat;
+  /** 容量预算（会话开始后一直有值） */
+  budget?: RecordBudgetInfo;
+  /** 已发送帧占用的原始字节数（= frames × frameBytes，不含在途帧） */
+  usedBytes?: number;
+  /** 接近容量上限（占用 ≥ 80%），控制条据此提示 */
+  nearLimit?: boolean;
+  /** 距离下一条限额还剩多少毫秒（按帧率折算） */
+  remainingMs?: number;
+  /** 停止原因（phase === 'stopped' 时有值） */
+  stopReason?: RecordStopReason;
 }
 
 /** 录制中叠加的标注快照（标注层渲染进程回传，主进程按收到时刻记进时间轴）。 */
@@ -327,6 +456,10 @@ export interface RecordActionResult {
   path?: string;
   /** 用户主动取消（不是失败） */
   canceled?: boolean;
+  /** copy 路径：是否同时写入默认保存目录（false = 已复制但另存失败） */
+  saved?: boolean;
+  /** png-sequence：实际写入的帧数（结果区如实告知生成了哪些文件） */
+  frames?: number;
 }
 
 /** 主 -> 录制控制条：一帧录制画面（按选区裁好的 RGBA，尺寸恒定） */

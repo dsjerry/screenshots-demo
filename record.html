@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -16,15 +16,36 @@
     <textarea id="text-editor" hidden></textarea>
 
     <div class="bar">
-      <div class="status">
-        <span id="time">00:00</span>
-        <span id="hint">录制中</span>
+      <div class="bar-main">
+        <div class="status">
+          <div class="status-line">
+            <span id="phase-label" class="phase-label">录制中</span>
+            <span id="time" class="time">00:00</span>
+          </div>
+          <div class="status-line secondary">
+            <span id="dims" class="dims"></span>
+            <span id="hint" class="hint">准备录制…</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="pause" type="button" title="暂停 / 继续（Ctrl+Shift+P）">暂停</button>
+          <button id="zoom" type="button" title="录制期间画标注">标注</button>
+          <button id="stop" type="button" class="primary" title="停止并导出">停止</button>
+          <button
+            id="more"
+            type="button"
+            class="more"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="更多操作"
+            title="更多操作"
+          ></button>
+        </div>
       </div>
-      <div class="actions">
-        <button id="pause" type="button" title="暂停 / 继续（Ctrl+Shift+P）">暂停</button>
-        <button id="zoom" type="button" title="录制期间画标注">标注</button>
-        <button id="stop" type="button" class="primary" title="停止并导出">停止</button>
-        <button id="cancel" type="button" class="danger" title="取消（Esc）">取消</button>
+      <div id="notice" class="notice" hidden></div>
+      <!-- 更多菜单：放弃录制收在这里，避免与「停止」并排误触（窗口高度内浮层） -->
+      <div id="bar-menu" class="ui-menu bar-menu" role="menu" aria-label="更多操作" hidden>
+        <button id="cancel" type="button" class="ui-menu-item is-danger" role="menuitem">放弃录制</button>
       </div>
     </div>
 
@@ -33,15 +54,31 @@
         <span id="result-title">录制完成</span>
         <span id="result-info"></span>
       </div>
+      <div class="result-sub">
+        <span id="result-retained"></span>
+        <button id="reveal" type="button" hidden title="在系统文件管理器中显示">打开所在文件夹</button>
+      </div>
+      <div id="result-msg" class="result-msg"></div>
       <div class="result-actions">
         <select id="format" title="输出格式">
           <option value="gif">GIF 动图</option>
           <option value="mp4">MP4 视频</option>
           <option value="png-sequence">PNG 序列</option>
         </select>
-        <button id="copy" type="button">复制</button>
-        <button id="save" type="button">保存</button>
-        <button id="close" type="button" class="danger">关闭</button>
+        <button id="copy" type="button" class="primary" title="复制到剪贴板，并另存到设置的保存目录">复制并另存</button>
+        <button id="save" type="button" title="弹保存对话框">保存</button>
+        <button id="close" type="button" class="danger" title="关闭（Esc 会先确认）">关闭</button>
+      </div>
+      <div class="result-note">历史关闭只控制历史目录；录制导出与明确另存的文件依然保留。</div>
+    </div>
+
+    <!-- 「继续 / 放弃录制」确认弹层：Esc、取消、关闭与系统关闭请求都先走这里 -->
+    <div id="confirm" class="confirm" hidden>
+      <div id="confirm-title" class="confirm-title">放弃正在进行的录制？</div>
+      <div id="confirm-desc" class="confirm-desc"></div>
+      <div class="confirm-actions">
+        <button id="confirm-continue" type="button" class="primary">继续录制</button>
+        <button id="confirm-discard" type="button" class="danger">放弃录制</button>
       </div>
     </div>
 

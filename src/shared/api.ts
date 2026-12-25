@@ -1,7 +1,15 @@
 import type {
+  AppNoticePayload,
   AppSettings,
+  ClipboardPinResult,
+  DelayStatePayload,
   HistoryActionKind,
-  HistoryEntryInfo,
+  HistoryActionResult,
+  HistoryChangePayload,
+  HistoryPreviewPayload,
+  HistoryPreviewResult,
+  HistorySnapshot,
+  HotkeyStatusPayload,
   RecordActionPayload,
   RecordActionResult,
   RecordClickPayload,
@@ -45,16 +53,24 @@ export interface ScreenshotsApi {
     timeline(): Promise<RecordTimelinePayload | null>;
     /** 导出（复制 = 路径进剪贴板；保存 = 弹目录选择） */
     export(payload: RecordExportPayload): Promise<RecordActionResult>;
+    /** 在系统文件管理器中显示已导出的文件 / 帧序列目录 */
+    reveal(path: string): Promise<RecordActionResult>;
+    /** 控制条收到系统关闭请求（Alt+F4 等）：渲染进程弹「继续 / 放弃录制」确认 */
+    closeRequest(cb: () => void): () => void;
   };
   history: {
-    /** 拉取历史条目列表 */
-    boot(): Promise<HistoryEntryInfo[]>;
-    /** 单条缩略图（dataURL） */
+    /** 拉取历史快照（条目元数据 + 版本号 + 异常提示）；加载完成前会等待初始化 */
+    boot(): Promise<HistorySnapshot>;
+    /** 单条缩略图（dataURL），按需拉取 */
     thumb(id: number): Promise<string>;
-    /** 复制 / 贴图 / 保存 / 删除 */
-    action(payload: { kind: HistoryActionKind; id: number }): Promise<void>;
+    /** 按预览区尺寸取适配位图（长图按宽度适配，可滚动查看）；关闭预览后渲染端释放 */
+    preview(payload: HistoryPreviewPayload): Promise<HistoryPreviewResult>;
+    /** 复制 / 贴图 / 另存 / 删除 / 继续标注（edit）；失败经 HistoryActionResult 返回 */
+    action(payload: { kind: HistoryActionKind; id: number }): Promise<HistoryActionResult>;
     /** 打开（或聚焦）历史窗口（面板「查看全部」） */
     open(): Promise<void>;
+    /** 订阅历史变更（只含版本与受影响 ID）；返回取消订阅 */
+    onChanged(cb: (payload: HistoryChangePayload) => void): () => void;
   };
   settings: {
     get(): Promise<AppSettings>;
@@ -64,6 +80,24 @@ export interface ScreenshotsApi {
   };
   app: {
     state(cb: (payload: { snipping: boolean }) => void): () => void;
+    /** 应用级提示（如历史写入失败），渲染端显示在可见的 status 区 */
+    notice(cb: (payload: AppNoticePayload) => void): () => void;
     startSnip(): Promise<void>;
+    /** HUD「录制」：框选选区后移交录制流程（正在录制时只聚焦控制条） */
+    startRecord(): Promise<void>;
+    /** 延迟截图（毫秒）；HUD 下拉与托盘共用同一可取消任务 */
+    snipDelay(ms: number): Promise<void>;
+    /** 当前延迟截图状态（HUD 重新打开 / 重新可见时查询）；无任务返回 null */
+    delayState(): Promise<DelayStatePayload | null>;
+    /** 取消等待中的延迟截图（传当前任务编号，过期的取消不会杀掉新任务） */
+    cancelDelay(taskId?: number): Promise<boolean>;
+    /** 订阅延迟截图状态变化（开始 / 替换 / 取消 / 到期）；返回取消订阅 */
+    onDelayChanged(cb: (state: DelayStatePayload | null) => void): () => void;
+    /** 从剪贴板贴图：主进程读取剪贴板后交给贴图窗口，结果作为 HUD 动作反馈 */
+    pinClipboard(): Promise<ClipboardPinResult>;
+    /** 当前全局快捷键是否真正注册成功 */
+    hotkeyStatus(): Promise<HotkeyStatusPayload>;
+    /** 报告 HUD 当前页高度（DIP）：主进程调整窗口高度并在可见时按托盘重新锚定 */
+    resizeHud(height: number): Promise<void>;
   };
 }

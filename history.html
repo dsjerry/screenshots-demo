@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -10,8 +10,120 @@
     <link rel="stylesheet" href="/src/history/history.css" />
   </head>
   <body>
-    <div id="list" class="list"></div>
-    <div id="empty" class="empty" hidden>暂无历史截图 —— 复制或保存后自动收录（最近 20 张）</div>
+    <header class="topbar">
+      <div class="topbar-row">
+        <h1 class="title">截图历史</h1>
+        <div class="filters">
+          <div class="search-box">
+            <span id="search-icon" class="ui-icon search-icon" aria-hidden="true"></span>
+            <input
+              id="search"
+              class="ui-input search-input"
+              type="search"
+              placeholder="搜索来源应用"
+              aria-label="搜索来源应用"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              id="search-clear"
+              class="ui-icon-btn search-clear"
+              type="button"
+              aria-label="清除搜索"
+              title="清除搜索"
+              hidden
+            ></button>
+          </div>
+          <div class="date-filter" role="group" aria-label="日期筛选">
+            <button type="button" class="date-btn" data-range="all" aria-pressed="true">全部</button>
+            <button type="button" class="date-btn" data-range="today" aria-pressed="false">今天</button>
+            <button type="button" class="date-btn" data-range="7d" aria-pressed="false">近 7 天</button>
+          </div>
+        </div>
+      </div>
+      <p id="policy" class="policy" title="当前历史保留策略与用量"></p>
+    </header>
+
+    <p id="status" class="ui-feedback status" role="status" aria-live="polite"></p>
+
+    <div class="workspace">
+      <main class="list-pane" id="list-pane">
+        <div id="skeleton" class="skeleton" hidden>
+          <div class="sk-item"></div>
+          <div class="sk-item"></div>
+          <div class="sk-item"></div>
+        </div>
+        <div id="list" class="list" role="listbox" aria-label="截图历史列表" tabindex="0"></div>
+        <div id="empty" class="empty" hidden>
+          <span id="empty-icon" class="ui-icon empty-icon" aria-hidden="true"></span>
+          <p id="empty-title" class="empty-title"></p>
+          <p id="empty-desc" class="empty-desc"></p>
+          <button id="clear-filter" class="ui-btn" type="button" hidden>清除筛选</button>
+        </div>
+      </main>
+
+      <!-- 预览：窄宽度时盖在列表上；≥ 960 DIP 时停靠右侧（见 history.css） -->
+      <aside id="preview" class="preview" hidden aria-label="预览">
+        <div class="preview-head">
+          <div class="preview-meta">
+            <span id="preview-source" class="preview-source"></span>
+            <span id="preview-detail" class="preview-detail"></span>
+          </div>
+          <button
+            id="preview-close"
+            class="ui-icon-btn"
+            type="button"
+            aria-label="关闭预览（Esc）"
+            title="关闭预览（Esc）"
+          ></button>
+        </div>
+        <div id="preview-body" class="preview-body">
+          <div id="preview-state" class="preview-state" hidden>
+            <span id="preview-state-icon" class="ui-icon preview-state-icon" aria-hidden="true"></span>
+            <p id="preview-state-text"></p>
+          </div>
+          <img id="preview-img" class="preview-img" alt="" hidden />
+        </div>
+      </aside>
+    </div>
+
+    <footer class="bottombar">
+      <span id="selection-info" class="selection-info">未选择</span>
+      <div class="selection-actions" role="group" aria-label="选中项操作">
+        <button id="sel-pin" class="ui-btn" type="button" disabled>贴图</button>
+        <button id="sel-edit" class="ui-btn" type="button" disabled>继续标注</button>
+        <button id="sel-copy" class="ui-btn ui-btn-primary" type="button" disabled>复制</button>
+      </div>
+    </footer>
+
+    <!-- 行内「更多」共用的浮层菜单：另存为在上，删除在末尾 -->
+    <div id="row-menu" class="ui-menu row-menu" role="menu" aria-label="更多操作" hidden>
+      <button id="menu-save" class="ui-menu-item" type="button" role="menuitem">另存为…</button>
+      <div class="ui-menu-sep" role="separator"></div>
+      <button id="menu-delete" class="ui-menu-item is-danger" type="button" role="menuitem">删除</button>
+    </div>
+
+    <!-- 删除确认：显示缩略图，避免误删 -->
+    <div id="confirm" class="confirm-backdrop" hidden>
+      <div
+        class="confirm-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        aria-describedby="confirm-desc"
+      >
+        <h2 id="confirm-title">删除这张截图？</h2>
+        <div class="confirm-thumb-wrap">
+          <img id="confirm-thumb" alt="待删除截图缩略图" />
+        </div>
+        <p id="confirm-desc" class="confirm-desc"></p>
+        <div class="confirm-actions">
+          <button id="confirm-cancel" class="ui-btn" type="button">取消</button>
+          <button id="confirm-delete" class="ui-btn ui-btn-danger" type="button">删除</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/history/history.ts"></script>
   </body>
 </html>

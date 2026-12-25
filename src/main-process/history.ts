@@ -1,10 +1,22 @@
-import { clipboard, nativeImage, BrowserWindow, app } from 'electron';
-import { promises as fs } from 'node:fs';
+import { app, clipboard, nativeImage, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { toBlob } from 'electron-snip/utils';
 import { forwardRendererLogs } from './renderer-log';
 import { getSettings } from './settings';
-import type { HistoryActionKind, HistoryEntryInfo } from '../shared/types';
+import { HistoryStore, PERSIST_MAX_BYTES, PERSIST_MAX_ENTRIES, SESSION_MAX } from './history-core';
+import type { HistoryActionResult, HistorySnapshotData, HistoryWriteResult } from './history-core';
+import { fitPreviewSize } from '../shared/history-view';
+import { CH } from '../shared/channels';
+import type {
+  HistoryActionKind,
+  HistoryChangePayload,
+  HistoryEntryInfo,
+  HistoryPreviewPayload,
+  HistoryPreviewResult,
+  HistoryRetention,
+  HistorySnapshot,
+  HistoryStats,
+} from '../shared/types';
 
 /**
  * 截图历史，按保留策略（settings.historyRetention）分三种形态：
@@ -16,200 +28,221 @@ import type { HistoryActionKind, HistoryEntryInfo } from '../shared/types';
  * 历史是「便利贴」不是「档案库」：切到 off/session 时**删掉已落盘内容**
  * （用户说不留就不留）；切到 persistent 时把内存条目迁去落盘，不丢。
  * 采录点在导出路径（copyPng / savePng），不主动记录。
+ *
+ * 存储细节（加载、写队列、编号分配、原子索引、损坏恢复）在 history-core.ts；
+ * 本模块负责 Electron 侧适配：初始化 Promise、策略切换编排、变更广播与窗口动作。
  */
 
-const SESSION_MAX = 20;
-const PERSIST_MAX_ENTRIES = 200;
-const PERSIST_MAX_BYTES = 500 * 1024 * 1024;
+let store: HistoryStore | null = null;
+let initPromise: Promise<void> | null = null;
 
-/** 索引里落盘的条目元数据（不含像素） */
-interface StoredMeta {
-  id: number;
-  width: number;
-  height: number;
-  time: number;
-  app?: string;
-  size: number;
-}
-
-interface Entry extends StoredMeta {
-  /** session 形态：像素驻内存 */
-  png?: Buffer;
-  /** persistent 形态：像素落盘后的路径 */
-  file?: string;
-}
-
-let entries: Entry[] = [];
-let nextId = 1;
-/** persistent 索引是否已加载（懒加载，首次访问历史时读盘） */
-let loaded = false;
+/** 策略切换 / 清理期间暂停采录：新的 pushHistory 等切换完成后再按新策略落库 */
+let capturePaused = false;
+let resumeWaiters: (() => void)[] = [];
 
 function storeDir(): string {
   return path.join(app.getPath('userData'), 'shot-history');
 }
-function imagesDir(): string {
-  return path.join(storeDir(), 'images');
-}
-function imagePath(id: number): string {
-  return path.join(imagesDir(), `${id}.png`);
-}
-function indexPath(): string {
-  return path.join(storeDir(), 'index.json');
-}
 
-/** persistent 形态首次访问时从索引恢复；缺文件 / 尺寸不符的条目直接丢（自愈） */
-async function ensureLoaded(): Promise<void> {
-  if (loaded) return;
-  loaded = true;
-  try {
-    const raw = JSON.parse(await fs.readFile(indexPath(), 'utf8')) as {
-      next?: number;
-      entries?: StoredMeta[];
-    };
-    nextId = raw.next ?? 1;
-    const restored: Entry[] = [];
-    for (const m of raw.entries ?? []) {
-      const file = imagePath(m.id);
-      try {
-        const st = await fs.stat(file);
-        if (st.size !== m.size) continue;
-        restored.push({ ...m, file });
-      } catch {
-        // 索引有、文件没了：丢
-      }
-    }
-    entries = restored;
-  } catch {
-    // 首次运行 / 索引损坏：空表
-    entries = [];
+function getStore(): HistoryStore {
+  if (!store) {
+    store = new HistoryStore({
+      rootDir: storeDir(),
+      onChange: broadcastChange,
+    });
   }
+  return store;
 }
 
-async function writeIndex(): Promise<void> {
-  await fs.mkdir(imagesDir(), { recursive: true });
-  const meta: StoredMeta[] = entries.map(({ id, width, height, time, app, size }) => ({
-    id,
-    width,
-    height,
-    time,
-    app,
-    size,
-  }));
-  await fs.writeFile(indexPath(), JSON.stringify({ next: nextId, entries: meta }), 'utf8');
-}
-
-/** 超出张数 / 字节上限时从最旧开始淘汰（连带删文件） */
-async function enforceCaps(): Promise<void> {
-  let bytes = entries.reduce((s, e) => s + e.size, 0);
-  let evicted = false;
-  while (entries.length > PERSIST_MAX_ENTRIES || bytes > PERSIST_MAX_BYTES) {
-    const old = entries.pop();
-    if (!old) break;
-    bytes -= old.size;
-    if (old.file) await fs.rm(old.file, { force: true }).catch(() => {});
-    evicted = true;
-  }
-  if (evicted) await writeIndex();
-}
-
-/** persistent 形态入库：写文件 + 进列表 + 容量淘汰 + 落索引 */
-async function persistEntry(e: Entry): Promise<void> {
-  if (!e.png) return;
-  await fs.mkdir(imagesDir(), { recursive: true });
-  const file = imagePath(e.id);
-  await fs.writeFile(file, e.png);
-  entries.unshift({
-    id: e.id,
-    width: e.width,
-    height: e.height,
-    time: e.time,
-    app: e.app,
-    size: e.size,
-    file,
-  });
-  await writeIndex();
-  await enforceCaps();
-}
-
-export async function pushHistory(png: Uint8Array, sourceApp?: string): Promise<void> {
-  const policy = (await getSettings()).historyRetention;
-  if (policy === 'off') return;
-  const img = nativeImage.createFromBuffer(Buffer.from(png));
-  if (img.isEmpty()) return;
-  const { width, height } = img.getSize();
-  const buf = Buffer.from(png);
-  const base = {
-    id: nextId++,
-    width,
-    height,
-    time: Date.now(),
-    app: sourceApp,
-    size: buf.byteLength,
-  };
-  if (policy === 'session') {
-    entries.unshift({ ...base, png: buf });
-    while (entries.length > SESSION_MAX) entries.pop();
-    return;
-  }
-  await ensureLoaded();
-  await persistEntry({ ...base, png: buf });
-}
-
-/** 保留策略切换（在 settings 落地后调用，从设置读当前策略）。隐私原则：
- *  off / session 不留任何盘上痕迹；persistent 迁移内存条目。 */
-export async function applyHistoryRetention(): Promise<void> {
-  const policy = (await getSettings()).historyRetention;
-  if (policy === 'persistent') {
-    if (entries.length > 0 && entries[0].png) {
-      // 从 session 迁移：内存条目逐张落盘（保持新旧顺序）
-      const mem = entries;
-      entries = [];
-      for (const e of mem) await persistEntry(e);
-    } else {
-      await ensureLoaded();
-    }
-    return;
-  }
-  // off / session：清内存 + 删整个存储目录
-  entries = [];
-  nextId = 1;
-  loaded = false;
-  await fs.rm(storeDir(), { recursive: true, force: true }).catch(() => {});
-}
-
-export function listEntries(): HistoryEntryInfo[] {
-  return entries.map((e) => ({
-    id: e.id,
-    width: e.width,
-    height: e.height,
-    time: e.time,
-    app: e.app,
-  }));
-}
-
-/** 条目像素：session 直取内存，persistent 按需读盘 */
-async function getPng(e: Entry): Promise<Buffer> {
-  if (e.png) return e.png;
-  if (e.file) {
+function broadcastChange(payload: HistoryChangePayload): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
     try {
-      return await fs.readFile(e.file);
+      win.webContents.send(CH.historyChanged, payload);
     } catch {
-      return Buffer.alloc(0);
+      // 窗口正在销毁：忽略
     }
   }
-  return Buffer.alloc(0);
+}
+
+/**
+ * 初始化历史：启动、列表读取与首次写入共用同一个 Promise。
+ * 持久化策略下恢复索引（含损坏恢复 / 残留文件识别）；非持久化策略启动即清盘。
+ * 加载完成（或已按损坏保护流程处理）后才 resolve，渲染端在等待期间显示骨架屏。
+ */
+export function initHistory(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      try {
+        const policy = (await getSettings()).historyRetention;
+        const core = getStore();
+        if (policy === 'persistent') {
+          await core.loadPersistent();
+        } else {
+          await core.initNonPersistent();
+        }
+      } catch (err) {
+        console.error('[history] 初始化失败', err);
+      }
+    })();
+  }
+  return initPromise;
+}
+
+// -------------------------------------------------------- 采录暂停（策略切换）
+
+export function pauseCapture(): void {
+  capturePaused = true;
+}
+
+export function resumeCapture(): void {
+  capturePaused = false;
+  const waiters = resumeWaiters;
+  resumeWaiters = [];
+  for (const resolve of waiters) resolve();
+}
+
+async function waitCaptureResume(): Promise<void> {
+  while (capturePaused) {
+    await new Promise<void>((resolve) => resumeWaiters.push(resolve));
+  }
+}
+
+/** 读当前策略；若读取期间正好开始策略切换，等切换完成后再按新策略继续 */
+async function resolveCapturePolicy(): Promise<HistoryRetention> {
+  for (;;) {
+    await waitCaptureResume();
+    const policy = (await getSettings()).historyRetention;
+    if (!capturePaused) return policy;
+  }
+}
+
+// -------------------------------------------------------- 写入 / 策略切换
+
+/**
+ * 新增一条历史。失败返回 { ok:false, error }，调用方（export.ts）据此提示
+ * 「图片已复制，历史保存失败」，不再吞掉结果。
+ */
+export async function pushHistory(png: Uint8Array, sourceApp?: string): Promise<HistoryWriteResult> {
+  await initHistory();
+  try {
+    const policy = await resolveCapturePolicy();
+    if (policy === 'off') return { ok: true, skipped: true };
+    if (png.byteLength === 0) return { ok: false, error: '图片数据为空' };
+    const buf = Buffer.from(png);
+    const img = nativeImage.createFromBuffer(buf);
+    if (img.isEmpty()) return { ok: false, error: '图片数据无法解析' };
+    const { width, height } = img.getSize();
+    return await getStore().add(
+      { png: buf, width, height, time: Date.now(), app: sourceApp },
+      policy === 'persistent' ? 'persistent' : 'session',
+    );
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** 当前本机历史里的图片数量（切出持久化前的确认文案用） */
+export async function countEntries(): Promise<number> {
+  await initHistory();
+  return getStore().count();
+}
+
+/**
+ * 策略切换的历史侧事务：在设置落地前执行（调用方负责 pauseCapture/resumeCapture
+ * 与错误提示）。切到 persistent 迁移会话条目；切到 off/session 清理目录并清空内存。
+ * 失败时抛出，历史侧保持原状（允许重试）。
+ */
+export async function commitRetentionSwitch(prev: HistoryRetention, next: HistoryRetention): Promise<void> {
+  await initHistory();
+  if (prev === next) return;
+  const core = getStore();
+  if (next === 'persistent') {
+    const result = await core.migrateToPersistent();
+    if (!result.ok) throw new Error(result.error ?? '迁移历史到本地失败');
+    return;
+  }
+  const result = await core.clearForPolicy();
+  if (!result.ok) throw new Error(result.error ?? '清除本机历史失败');
+}
+
+// -------------------------------------------------------- 读取
+
+export async function historySnapshot(): Promise<HistorySnapshot> {
+  await initHistory();
+  const data = await getStore().snapshot();
+  const policy = (await getSettings()).historyRetention;
+  const snapshot: HistorySnapshot = {
+    version: data.version,
+    entries: data.entries,
+    stats: toStats(policy, data),
+  };
+  if (data.notice !== undefined) snapshot.notice = data.notice;
+  return snapshot;
+}
+
+/** 按当前保留策略 + 已存储量拼出统计（上限常量与存储核心同源） */
+function toStats(policy: HistoryRetention, data: HistorySnapshotData): HistoryStats {
+  const count = data.entries.length;
+  if (policy === 'off') {
+    return { retention: 'off', count, maxEntries: 0, usedBytes: data.totalBytes, maxBytes: 0 };
+  }
+  if (policy === 'session') {
+    return { retention: 'session', count, maxEntries: SESSION_MAX, usedBytes: data.totalBytes, maxBytes: 0 };
+  }
+  return {
+    retention: 'persistent',
+    count,
+    maxEntries: PERSIST_MAX_ENTRIES,
+    usedBytes: data.totalBytes,
+    maxBytes: PERSIST_MAX_BYTES,
+  };
+}
+
+/** 列表（兼容旧调用）：返回快照里的条目数组 */
+export async function listEntries(): Promise<HistoryEntryInfo[]> {
+  return (await historySnapshot()).entries;
 }
 
 export async function thumb(id: number): Promise<string> {
-  const e = entries.find((x) => x.id === id);
-  if (!e) return Promise.resolve('');
-  const png = await getPng(e);
-  if (png.byteLength === 0) return '';
+  await initHistory();
+  const found = await getStore().getEntry(id);
+  if (!found || found.png.byteLength === 0) return '';
+  const img = nativeImage.createFromBuffer(found.png);
+  if (img.isEmpty()) return '';
+  return img.resize({ width: Math.min(360, found.entry.width) }).toDataURL();
+}
+
+/**
+ * 按预览区尺寸取适配图（dataURL）。
+ * 长图按宽度适配、不压高度，交给渲染端在预览区里滚动看完整内容；
+ * 普通图等比缩进预览区。失败时给出可区分原因（历史已删 / 图片文件已失效）。
+ */
+export async function preview(payload: HistoryPreviewPayload): Promise<HistoryPreviewResult> {
+  await initHistory();
+  const found = await getStore().getEntry(payload.id);
+  if (!found) return { ok: false, width: 0, height: 0, error: '历史记录已不存在' };
+  const { entry, png } = found;
+  if (!png || png.byteLength === 0) {
+    return { ok: false, width: entry.width, height: entry.height, error: '图片文件已失效' };
+  }
   const img = nativeImage.createFromBuffer(png);
-  return img.resize({ width: Math.min(360, e.width) }).toDataURL();
+  if (img.isEmpty()) {
+    return { ok: false, width: entry.width, height: entry.height, error: '图片文件已失效' };
+  }
+  const target = fitPreviewSize(entry.width, entry.height, payload.maxWidth, payload.maxHeight);
+  const out =
+    target.width === entry.width && target.height === entry.height
+      ? img
+      : img.resize({ width: target.width, height: target.height, quality: 'good' });
+  return { ok: true, url: out.toDataURL(), width: entry.width, height: entry.height };
 }
 
 let historyWindow: BrowserWindow | null = null;
+
+export function isHistoryWindowVisible(): boolean {
+  return !!historyWindow && !historyWindow.isDestroyed() && historyWindow.isVisible();
+}
 
 /** 打开（或聚焦）截图历史窗口。 */
 export function openHistoryWindow(): void {
@@ -220,6 +253,8 @@ export function openHistoryWindow(): void {
   historyWindow = new BrowserWindow({
     width: 780,
     height: 560,
+    minWidth: 460,
+    minHeight: 360,
     title: '截图历史',
     autoHideMenuBar: true,
     webPreferences: {
@@ -244,42 +279,50 @@ async function loadHistoryWindow(win: BrowserWindow): Promise<void> {
   }
 }
 
-export async function runAction(payload: { kind: HistoryActionKind; id: number }): Promise<void> {
-  const e = entries.find((x) => x.id === payload.id);
-  if (!e) return;
-  const png = await getPng(e);
-  switch (payload.kind) {
-    case 'copy':
-      if (png.byteLength === 0) return;
-      clipboard.write([
-        new ClipboardItem({
-          'image/png': toBlob(png, 'image/png'),
-        }) as unknown as Electron.ClipboardItem,
-      ]);
-      return;
-    case 'save': {
-      if (png.byteLength === 0) return;
-      // 惰性 import：export / snip 也引用本模块（pushHistory），避免环
-      const { savePng, defaultSnipName } = await import('./export');
-      await savePng(null, new Uint8Array(png), defaultSnipName());
-      return;
+export async function runAction(payload: { kind: HistoryActionKind; id: number }): Promise<HistoryActionResult> {
+  await initHistory();
+  try {
+    if (payload.kind === 'delete') {
+      return await getStore().remove(payload.id);
     }
-    case 'pin': {
-      if (png.byteLength === 0) return;
-      const { getSnipper } = await import('./snip');
-      await getSnipper().pinImage(new Uint8Array(png));
-      return;
-    }
-    case 'delete': {
-      const i = entries.findIndex((x) => x.id === payload.id);
-      if (i < 0) return;
-      const [gone] = entries.splice(i, 1);
-      if (gone?.file) {
-        // persistent 形态：连带删文件并落索引
-        await fs.rm(gone.file, { force: true }).catch(() => {});
-        await writeIndex().catch(() => {});
+    const found = await getStore().getEntry(payload.id);
+    if (!found) return { ok: false, error: '历史记录已不存在' };
+    const { entry, png } = found;
+    if (png.byteLength === 0) return { ok: false, error: '图片文件已失效' };
+    switch (payload.kind) {
+      case 'copy':
+        clipboard.write([
+          new ClipboardItem({
+            'image/png': toBlob(png, 'image/png'),
+          }) as unknown as Electron.ClipboardItem,
+        ]);
+        return { ok: true };
+      case 'save': {
+        // 惰性 import：export / snip 也引用本模块（pushHistory），避免环
+        const { savePng, defaultSnipName } = await import('./export');
+        const settings = await getSettings();
+        // 历史另存：沿用当前默认保存格式，且不重复入库（原条目保留）
+        const target = await savePng(null, new Uint8Array(png), defaultSnipName(settings.saveFormat), entry.app, {
+          fromHistory: true,
+        });
+        if (!target) return { ok: true, canceled: true };
+        return { ok: true, path: target };
       }
-      return;
+      case 'pin': {
+        const { getSnipper } = await import('./snip');
+        await getSnipper().pinImage(new Uint8Array(png));
+        return { ok: true };
+      }
+      case 'edit': {
+        // 继续标注：复用长图的独立图片贴图 + 编辑模式（原标注已烘进像素，只能追加新图形）。
+        // 直接在主进程取完整 PNG，不经渲染端中转；取消编辑不影响原图与记录数，
+        // 再导出时按当前保留策略新增一条（原图仍可找回）。
+        const { getSnipper } = await import('./snip');
+        await getSnipper().pinImage(new Uint8Array(png), { editMode: true });
+        return { ok: true };
+      }
     }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

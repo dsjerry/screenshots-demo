@@ -4,9 +4,13 @@ import 'electron-snip/annotations.css';
 import { toClamped } from 'electron-snip/utils';
 import { buildMp4 } from 'electron-snip/record/mp4';
 import { encodeGif } from '../shared/gif';
+import { capacityAdvice, retainedSpan, stopReasonLabel } from '../shared/record-budget';
+import { truncateMiddle } from '../shared/text';
+import { mountIcon } from '../shared/icons';
 import { dedupeFrames, quantize } from './quantize';
 import type {
   Point,
+  RecordActionResult,
   RecordFormat,
   RecordFramePayload,
   RecordInkInputPayload,
@@ -56,10 +60,11 @@ interface Frame {
   at: number;
 }
 
-/** 待编码队列。掉帧好过无限堆积把内存吃光（1080p 一帧约 8MB）。 */
+/**
+ * 待编码队列。容量由主进程的预算闸门控制（满额自动停止并进入导出页），
+ * 渲染端**不再**静默丢弃最早帧 —— 那会把开头悄悄截掉。
+ */
 const queue: Frame[] = [];
-const MAX_QUEUED = 600;
-let dropped = 0;
 
 let phase: RecordPhase = 'recording';
 let elapsed = 0;
@@ -242,33 +247,109 @@ function startInkLayer(): void {
  */
 function startBar(): void {
   const timeEl = document.getElementById('time') as HTMLSpanElement;
+  const phaseLabelEl = document.getElementById('phase-label') as HTMLSpanElement;
+  const dimsEl = document.getElementById('dims') as HTMLSpanElement;
   const hintEl = document.getElementById('hint') as HTMLSpanElement;
-  const statusEl = document.querySelector('.status') as HTMLDivElement;
+  const noticeEl = document.getElementById('notice') as HTMLDivElement;
+  const statusEl = document.querySelector('.bar .status') as HTMLDivElement;
+  const barEl = document.querySelector('.bar') as HTMLDivElement;
   const pauseBtn = document.getElementById('pause') as HTMLButtonElement;
   const zoomBtn = document.getElementById('zoom') as HTMLButtonElement;
   const stopBtn = document.getElementById('stop') as HTMLButtonElement;
+  const moreBtn = document.getElementById('more') as HTMLButtonElement;
+  const barMenu = document.getElementById('bar-menu') as HTMLDivElement;
   const cancelBtn = document.getElementById('cancel') as HTMLButtonElement;
+  mountIcon(moreBtn, 'moreHorizontal');
 
   const resultEl = document.getElementById('result') as HTMLDivElement;
   const resultTitleEl = document.getElementById('result-title') as HTMLSpanElement;
   const resultInfoEl = document.getElementById('result-info') as HTMLSpanElement;
+  const resultRetainedEl = document.getElementById('result-retained') as HTMLSpanElement;
+  const resultMsgEl = document.getElementById('result-msg') as HTMLDivElement;
+  const revealBtn = document.getElementById('reveal') as HTMLButtonElement;
   const formatSelect = document.getElementById('format') as HTMLSelectElement;
   const copyBtn = document.getElementById('copy') as HTMLButtonElement;
   const saveBtn = document.getElementById('save') as HTMLButtonElement;
   const closeBtn = document.getElementById('close') as HTMLButtonElement;
 
+  const confirmEl = document.getElementById('confirm') as HTMLDivElement;
+  const confirmTitleEl = document.getElementById('confirm-title') as HTMLDivElement;
+  const confirmDescEl = document.getElementById('confirm-desc') as HTMLDivElement;
+  const confirmContinueBtn = document.getElementById('confirm-continue') as HTMLButtonElement;
+  const confirmDiscardBtn = document.getElementById('confirm-discard') as HTMLButtonElement;
+
   // ---------------------------------------------------------------- 状态
+
+  /** 标注模式开关。工具条本体在另一个窗口（`#toolbar` 角色），这里只是开关。 */
+  let inking = false;
+  /** 编码 / 落盘进行中：禁止重复提交、切换格式或改结果区 */
+  let exporting = false;
+  /** 结果区的基础信息只写一次（后续导出提示不覆盖保留时段 / 停止原因） */
+  let resultRendered = false;
+  /** 最近一次成功落盘的路径（「打开所在文件夹」用） */
+  let lastPath: string | null = null;
+  /** 确认弹层是否打开 */
+  let confirming = false;
+
+  const FORMAT_LABEL: Record<RecordFormat, string> = {
+    gif: 'GIF 动图',
+    mp4: 'MP4 视频',
+    'png-sequence': 'PNG 序列',
+  };
+
+  const currentFormat = (): RecordFormat => formatSelect.value as RecordFormat;
+
+  const setTone = (tone: 'info' | 'ok' | 'warn' | 'error'): void => {
+    resultEl.dataset.tone = tone;
+  };
+
+  const setReveal = (target: string | null): void => {
+    lastPath = target;
+    revealBtn.hidden = !target;
+  };
+
+  const syncFormatUi = (): void => {
+    const format = currentFormat();
+    const sequence = format === 'png-sequence';
+    copyBtn.textContent = sequence ? '保存序列并复制目录' : '复制并另存';
+    copyBtn.title = sequence
+      ? '逐帧 PNG 与 frames.json 清单写入所选目录，并把目录路径复制到剪贴板'
+      : '复制到剪贴板，并另存一份到设置的保存目录';
+    saveBtn.title = sequence ? '把逐帧 PNG 与 frames.json 清单写入所选目录' : '弹出保存对话框';
+  };
+
+  const capacityNotice = (s: RecordStatusPayload | null): string => {
+    const parts: string[] = ['仅录制单块屏幕'];
+    if (s?.budget) {
+      const advice = capacityAdvice(s.budget);
+      if (advice) parts.push(advice);
+    }
+    return parts.join(' · ');
+  };
 
   const renderStatus = (): void => {
     timeEl.textContent = fmt(elapsed);
     statusEl.classList.toggle('is-recording', phase === 'recording');
-    const size = status ? `${status.width}×${status.height}` : '';
-    hintEl.textContent =
-      phase === 'paused'
-        ? '已暂停'
-        : phase === 'stopped'
-          ? '录制已停止'
-          : `${size} · ${status?.frames ?? 0} 帧${dropped > 0 ? ` · 丢 ${dropped}` : ''}`;
+    // 第一行：状态 + 计时；第二行：尺寸 + 息（窄空间优先省略尺寸，见 record.css 容器查询）
+    phaseLabelEl.textContent = phase === 'recording' ? '录制中' : phase === 'paused' ? '已暂停' : '已停止';
+    dimsEl.textContent = status && status.width > 0 ? `${status.width} × ${status.height}` : '';
+    if (phase === 'paused') {
+      hintEl.textContent = '暂停不计入时长';
+    } else if (phase === 'stopped') {
+      hintEl.textContent = '录制已停止';
+    } else if (status?.nearLimit) {
+      const remain = Math.max(1, Math.ceil((status.remainingMs ?? 0) / 1000));
+      hintEl.textContent = `即将达到容量上限（剩 ${remain} 秒）`;
+    } else if ((status?.frames ?? 0) === 0) {
+      hintEl.textContent = '准备录制…';
+    } else {
+      const cap = status?.budget ? ` · 上限 ${fmt(status.budget.estimatedMs)}` : '';
+      hintEl.textContent = `${status?.frames ?? 0} 帧${cap}`;
+    }
+    // 说明行：单屏限制 + 预计容量偏小时的缩小选区建议
+    const notice = phase === 'stopped' ? '' : capacityNotice(status);
+    noticeEl.textContent = notice;
+    noticeEl.hidden = notice.length === 0;
     pauseBtn.textContent = phase === 'paused' ? '继续' : '暂停';
     pauseBtn.classList.toggle('is-on', phase === 'paused');
     pauseBtn.disabled = phase === 'stopped';
@@ -279,6 +360,11 @@ function startBar(): void {
     status = payload;
     phase = payload.phase;
     elapsed = payload.elapsed;
+    // 首次收到状态时把下拉同步成主进程记的格式（默认 GIF）
+    if (!resultRendered && payload.format && formatSelect.value !== payload.format) {
+      formatSelect.value = payload.format;
+      syncFormatUi();
+    }
     renderStatus();
     if (payload.phase === 'stopped') showResult();
   });
@@ -287,6 +373,7 @@ function startBar(): void {
 
   window.api.recorder.frame((payload: RecordFramePayload) => {
     if (phase !== 'recording') return;
+    // 容量由主进程预算闸门控制（满额即停）；这里不再丢弃最早帧
     queue.push({
       // ImageData 要求可转移的 ArrayBuffer（IPC 过来是 ArrayBufferLike），复制一份最稳
       pixels: toClamped(payload.pixels),
@@ -294,10 +381,6 @@ function startBar(): void {
       height: payload.height,
       at: payload.at,
     });
-    if (queue.length > MAX_QUEUED) {
-      queue.shift();
-      dropped += 1;
-    }
   });
 
   // ---------------------------------------------------------------- 动作
@@ -309,7 +392,71 @@ function startBar(): void {
 
   pauseBtn.addEventListener('click', () => void act({ kind: phase === 'paused' ? 'resume' : 'pause' }));
   stopBtn.addEventListener('click', () => void act({ kind: 'stop' }));
-  cancelBtn.addEventListener('click', () => void act({ kind: 'cancel' }));
+
+  // ---------------------------------------------------------- 误取消确认
+
+  const openConfirm = (): void => {
+    if (confirming) return;
+    confirming = true;
+    const stopped = phase === 'stopped';
+    confirmTitleEl.textContent = stopped ? '放弃这段录制？' : '放弃正在进行的录制？';
+    confirmDescEl.textContent = stopped
+      ? '未导出的内容将丢失；也可以返回导出页再保存或复制。'
+      : `已录制 ${fmt(elapsed)}，放弃后不会保留任何内容。`;
+    confirmContinueBtn.textContent = stopped ? '返回导出' : '继续录制';
+    confirmEl.hidden = false;
+  };
+
+  const closeConfirm = (): void => {
+    confirming = false;
+    confirmEl.hidden = true;
+  };
+
+  confirmContinueBtn.addEventListener('click', closeConfirm);
+  confirmDiscardBtn.addEventListener('click', () => {
+    closeConfirm();
+    void act({ kind: 'cancel' });
+  });
+  closeBtn.addEventListener('click', () => openConfirm());
+
+  // ---------------------------------------------------------- 更多菜单
+  // 「放弃录制」收在这里，避免与停止并排误触；菜单浮在控制条内（窗口只有 96px 高）
+  const openBarMenu = (): void => {
+    if (!barMenu.hidden) return;
+    barMenu.hidden = false;
+    moreBtn.setAttribute('aria-expanded', 'true');
+    cancelBtn.focus();
+  };
+
+  const closeBarMenu = (restoreFocus = false): void => {
+    if (barMenu.hidden) return;
+    barMenu.hidden = true;
+    moreBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) moreBtn.focus();
+  };
+
+  moreBtn.addEventListener('click', () => {
+    if (barMenu.hidden) openBarMenu();
+    else closeBarMenu();
+  });
+
+  cancelBtn.addEventListener('click', () => {
+    closeBarMenu();
+    openConfirm();
+  });
+
+  // 点控制条其它位置先收菜单（不直接触发放弃，放弃仍走菜单项 + 确认弹层）
+  barEl.addEventListener('pointerdown', (event) => {
+    if (barMenu.hidden) return;
+    const target = event.target as Node;
+    if (!barMenu.contains(target) && !moreBtn.contains(target)) closeBarMenu();
+  });
+
+  // 系统关闭请求（Alt+F4 等）：主进程拦下后转到这里，同样先确认
+  window.api.recorder.closeRequest(() => {
+    closeBarMenu();
+    openConfirm();
+  });
 
   window.addEventListener('keydown', (event) => {
     // 文字输入框在打字时不吃快捷键（与遮罩工具条同一规则）
@@ -317,14 +464,25 @@ function startBar(): void {
     const mod = event.ctrlKey || event.metaKey;
     if (event.key === 'Escape') {
       event.preventDefault();
+      // 菜单 > 确认弹层 > 标注模式 > 放弃确认，逐层收
+      if (!barMenu.hidden) {
+        closeBarMenu(true);
+        return;
+      }
+      if (confirming) {
+        closeConfirm();
+        return;
+      }
       // 标注模式开着时 Esc 只退出标注，别把整段录制一起带走
       if (inking) {
         void setInking(false);
         return;
       }
-      void act({ kind: 'cancel' });
+      // 其余情况一律先弹「继续 / 放弃录制」确认，不直接取消
+      openConfirm();
       return;
     }
+    if (confirming) return;
     if (mod && event.shiftKey && event.key.toLowerCase() === 'p') {
       event.preventDefault();
       pauseBtn.click();
@@ -337,9 +495,6 @@ function startBar(): void {
   });
 
   // -------------------------------------------------------------- 实时标注
-
-  /** 标注模式开关。工具条本体在另一个窗口（`#toolbar` 角色），这里只是开关。 */
-  let inking = false;
 
   const setInking = async (next: boolean): Promise<void> => {
     inking = next;
@@ -359,9 +514,33 @@ function startBar(): void {
 
   const showResult = (): void => {
     resultEl.hidden = false;
-    resultTitleEl.textContent = '录制完成';
-    resultInfoEl.textContent = `${status?.width ?? 0}×${status?.height ?? 0} · ${queue.length} 帧 · ${fmt(elapsed)}`;
+    closeBarMenu();
     if (inking) void setInking(false);
+    if (resultRendered) return;
+    resultRendered = true;
+    const frames = queue.length;
+    const span = retainedSpan(queue);
+    resultTitleEl.textContent = '录制完成';
+    resultInfoEl.textContent = `${status?.width ?? 0}×${status?.height ?? 0}`;
+    const reason = stopReasonLabel(status?.stopReason);
+    resultRetainedEl.textContent = `保留 ${fmt(span.startMs)}–${fmt(span.endMs)} · ${frames} 帧 · ${reason}`;
+    resultRetainedEl.title = `实际保留 ${span.startMs}–${span.endMs} 毫秒，共 ${frames} 帧，停止原因：${reason}`;
+    syncFormatUi();
+    setReveal(null);
+    if (frames === 0) {
+      setTone('error');
+      resultMsgEl.textContent = '没有采集到任何帧，无法导出。';
+      copyBtn.disabled = true;
+      saveBtn.disabled = true;
+      return;
+    }
+    if (status?.stopReason && status.stopReason !== 'user') {
+      setTone('warn');
+      resultMsgEl.textContent = `已自动停止（${reason}），已保留的内容仍可导出。`;
+    } else {
+      setTone('info');
+      resultMsgEl.textContent = '选择格式后复制或保存。';
+    }
   };
 
   /**
@@ -448,15 +627,18 @@ function startBar(): void {
       // 帧间隔取「下一帧时刻 - 本帧时刻」，最后一帧沿用一个平均间隔
       const next = queue[i + 1];
       intervals.push(next ? Math.max(10, next.at - frame.at) : 100);
-      if (i % 10 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      if (i % 10 === 0) {
+        resultMsgEl.textContent = `正在渲染帧（${i + 1}/${queue.length}）…`;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
 
-    hintEl.textContent = '正在量化颜色…';
+    resultMsgEl.textContent = '正在量化颜色…';
     await new Promise((resolve) => setTimeout(resolve, 0));
     const quantized = quantize(pixels, width, height, 256);
     const merged = dedupeFrames(quantized.frames, intervals);
 
-    hintEl.textContent = `正在编码 GIF（${merged.length} 帧）…`;
+    resultMsgEl.textContent = `正在编码 GIF（${merged.length} 帧）…`;
     await new Promise((resolve) => setTimeout(resolve, 0));
     const gif = encodeGif(width, height, { size: quantized.size, rgb: quantized.rgb }, merged);
     return new Uint8Array(gif.buffer, gif.byteOffset, gif.byteLength);
@@ -491,63 +673,133 @@ function startBar(): void {
         at: frame.at,
       });
       if (i % 10 === 0) {
-        hintEl.textContent = `正在渲染帧（${i + 1}/${queue.length}）…`;
+        resultMsgEl.textContent = `正在渲染帧（${i + 1}/${queue.length}）…`;
         // 与 GIF 同一理由：渲染 + 编码是 CPU 活，让出一拍保住控制条的计时显示
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
 
-    hintEl.textContent = '正在编码 MP4…';
+    resultMsgEl.textContent = '正在编码 MP4…';
     await new Promise((resolve) => setTimeout(resolve, 0));
     // 最后一帧的显示时长沿用 GIF 的口径：平均帧间隔
     const endAt = frames[frames.length - 1].at + 100;
     return await buildMp4(width, height, frames, endAt);
   };
 
-  let exporting = false;
+  /** 编码失败时列出其它可用格式（MP4 需 WebCodecs，不可用时不再推荐） */
+  const alternativeFormats = (format: RecordFormat): string => {
+    const list: RecordFormat[] = (['gif', 'mp4', 'png-sequence'] as RecordFormat[]).filter(
+      (f) => f !== format && (f !== 'mp4' || typeof VideoEncoder !== 'undefined'),
+    );
+    return list.map((f) => FORMAT_LABEL[f]).join(' 或 ');
+  };
+
+  const setExportBusy = (busy: boolean): void => {
+    formatSelect.disabled = busy;
+    copyBtn.disabled = busy || queue.length === 0;
+    saveBtn.disabled = busy || queue.length === 0;
+  };
+
+  /** 展示导出结果（复制 / 保存 / PNG 序列语义分流，落盘失败但复制成功如实提示） */
+  const applyExportResult = (kind: 'copy' | 'save', format: RecordFormat, res: RecordActionResult): void => {
+    if (res.canceled) {
+      // 用户自己取消了保存对话框：不是错误，内容仍在内存里，允许重试
+      setTone('warn');
+      resultMsgEl.textContent = '已取消保存，录制内容仍保留在内存中，可重新点击保存或复制重试。';
+      resultMsgEl.title = '';
+      return;
+    }
+    if (!res.ok) throw new Error(res.error ?? '导出失败');
+    const path = res.path ? truncateMiddle(res.path, 46) : '';
+    resultMsgEl.title = res.path ?? '';
+    if (format === 'png-sequence') {
+      setTone('ok');
+      const count = res.frames ?? queue.length;
+      resultMsgEl.textContent = `已生成 ${count} 帧 PNG 与 frames.json 清单，并复制目录：${path}`;
+      setReveal(res.path ?? null);
+      return;
+    }
+    if (kind === 'copy') {
+      if (res.saved === false) {
+        // 复制成功但另存失败：保留剪贴板结果，明确说明另存失败
+        setTone('warn');
+        resultMsgEl.textContent = '已复制，另存失败：复制已进剪贴板，写入保存目录失败（请检查目录权限或磁盘空间）。';
+        setReveal(null);
+      } else {
+        setTone('ok');
+        resultMsgEl.textContent = `已复制并另存：${path}`;
+        setReveal(res.path ?? null);
+      }
+      return;
+    }
+    setTone('ok');
+    resultMsgEl.textContent = `已保存：${path}`;
+    setReveal(res.path ?? null);
+  };
 
   const exportRecording = async (kind: 'copy' | 'save'): Promise<void> => {
     if (exporting) return;
     exporting = true;
-    hintEl.textContent = kind === 'copy' ? '正在导出…' : '正在保存…';
-    copyBtn.disabled = true;
-    saveBtn.disabled = true;
+    setExportBusy(true);
+    const format = currentFormat();
+    const label = FORMAT_LABEL[format];
+    setTone('info');
+    resultMsgEl.title = '';
+    resultMsgEl.textContent = format === 'png-sequence' ? '正在生成帧文件…' : `正在编码 ${label}…`;
     try {
-      const format = formatSelect.value as RecordFormat;
+      if (format === 'mp4' && typeof VideoEncoder === 'undefined') {
+        throw new Error('当前环境不支持 MP4 编码');
+      }
       const res =
         format === 'gif'
           ? await window.api.recorder.export({ kind, format, data: await encodeGifBytes() })
           : format === 'mp4'
             ? await window.api.recorder.export({ kind, format, data: await encodeMp4Bytes() })
             : await window.api.recorder.export({ kind, format: 'png-sequence', files: await encode() });
-      if (res.canceled) {
-        // 用户自己取消了保存对话框：不是错误，别用红字式的口吻
-        resultInfoEl.textContent = '已取消，录像仍保留在内存里';
-      } else if (!res.ok) {
-        throw new Error(res.error ?? '导出失败');
-      } else if (format === 'png-sequence' && kind === 'copy') {
-        // 多文件没有单张图像形态：退化为「保存 + 复制路径」，如实告诉用户
-        resultInfoEl.textContent = `帧序列已保存并复制路径：${res.path ?? ''}`;
-      } else {
-        resultInfoEl.textContent = `${kind === 'copy' ? '已复制' : '已保存'}：${res.path ?? ''}`;
-      }
+      applyExportResult(kind, format, res);
     } catch (err) {
-      resultInfoEl.textContent = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      const others = alternativeFormats(format);
+      setTone('error');
+      resultMsgEl.textContent = `${label} 导出失败：${message}${others ? `。可改用 ${others} 重试` : ''}`;
+      resultMsgEl.title = message;
     } finally {
       exporting = false;
-      copyBtn.disabled = false;
-      saveBtn.disabled = false;
+      setExportBusy(false);
+      if (queue.length === 0) {
+        copyBtn.disabled = true;
+        saveBtn.disabled = true;
+      }
     }
   };
 
   copyBtn.addEventListener('click', () => void exportRecording('copy'));
   saveBtn.addEventListener('click', () => void exportRecording('save'));
-  closeBtn.addEventListener('click', () => void act({ kind: 'cancel' }));
-
-  formatSelect.addEventListener('change', () => {
-    void window.api.recorder.format({ format: formatSelect.value as RecordFormat });
+  revealBtn.addEventListener('click', () => {
+    if (!lastPath) return;
+    void window.api.recorder.reveal(lastPath).then((res) => {
+      if (!res.ok && res.error) {
+        setTone('error');
+        resultMsgEl.textContent = `打开所在文件夹失败：${res.error}`;
+      }
+    });
   });
 
+  formatSelect.addEventListener('change', () => {
+    // 编码中禁止切换格式（下拉也已禁用，这里再兜一层）
+    if (exporting) {
+      formatSelect.value = status?.format ?? 'gif';
+      return;
+    }
+    const format = currentFormat();
+    syncFormatUi();
+    setTone('info');
+    resultMsgEl.textContent = `已选择 ${FORMAT_LABEL[format]}，点击复制或保存开始导出。`;
+    resultMsgEl.title = '';
+    void window.api.recorder.format({ format });
+  });
+
+  syncFormatUi();
   renderStatus();
 }
 

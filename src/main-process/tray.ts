@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { Menu, Tray, nativeImage, nativeTheme, app } from 'electron';
 import type { BrowserWindow, Rectangle } from 'electron';
+import { delaySecondsLeft } from '../shared/delay';
+import type { DelayStatePayload } from '../shared/types';
 
 /**
  * 托盘图标：两平台都用**应用图标派生的单色字形**（app-template.png，
@@ -144,6 +146,12 @@ export interface TrayCallbacks {
   onSnipDelay(ms: number): void;
   /** 录制：框选后移交录制流程 */
   onRecord(): void;
+  /** 从剪贴板贴图（与 HUD 按钮共用主进程处理函数） */
+  onPinClipboard(): void;
+  /** 当前等待中的延迟任务（用于菜单动态文案；无任务返回 null） */
+  getDelayState(): DelayStatePayload | null;
+  /** 取消等待中的延迟截图 */
+  onCancelSnipDelay(): void;
   onShowMain(): void;
   /** 托盘左键：主窗口显示 / 隐藏开关 */
   onToggleMain(): void;
@@ -159,22 +167,28 @@ export interface TrayCallbacks {
 
 let tray: Tray | null = null;
 
-/** 系统深浅色切换 → 非 mac 重新选字形极性（mac 模板图交系统着色，无需响应） */
-function onThemeUpdated(): void {
-  if (process.platform === 'darwin') return;
-  if (tray && !tray.isDestroyed()) tray.setImage(trayIconImage());
-}
+/**
+ * 菜单每次弹出前重建：延迟截图倒计时文案（「还有 N 秒 · 取消截图」）依赖
+ * 打开菜单那一刻的剩余时间，静态菜单会一直停在旧数字上。
+ */
+function buildTrayMenu(cb: TrayCallbacks): Electron.Menu {
+  const delayState = cb.getDelayState();
+  const delayItems: Electron.MenuItemConstructorOptions[] = delayState
+    ? [
+        {
+          label: `还有 ${delaySecondsLeft(delayState.remainingMs)} 秒 · 取消截图`,
+          click: () => cb.onCancelSnipDelay(),
+        },
+        // 倒计时中仍保留一键 5 秒：选它会替换旧任务
+        { label: '5 秒后截图', click: () => cb.onSnipDelay(5000) },
+      ]
+    : [{ label: '5 秒后截图', click: () => cb.onSnipDelay(5000) }];
 
-export function createTray(cb: TrayCallbacks): Tray {
-  tray?.destroy();
-  tray = new Tray(trayIconImage());
-  tray.setToolTip('截图工具');
-  nativeTheme.on('updated', onThemeUpdated);
-
-  const menu = Menu.buildFromTemplate([
+  return Menu.buildFromTemplate([
     { label: '截图', click: () => cb.onSnip() },
-    { label: '5 秒后截图', click: () => cb.onSnipDelay(5000) },
+    ...delayItems,
     { label: '录制', click: () => cb.onRecord() },
+    { label: '从剪贴板贴图', click: () => cb.onPinClipboard() },
     { type: 'separator' },
     { label: '截图历史', click: () => cb.onHistory() },
     { label: '收起全部贴图', click: () => cb.onCloseAllPins() },
@@ -190,12 +204,25 @@ export function createTray(cb: TrayCallbacks): Tray {
       },
     },
   ]);
+}
+
+/** 系统深浅色切换 → 非 mac 重新选字形极性（mac 模板图交系统着色，无需响应） */
+function onThemeUpdated(): void {
+  if (process.platform === 'darwin') return;
+  if (tray && !tray.isDestroyed()) tray.setImage(trayIconImage());
+}
+
+export function createTray(cb: TrayCallbacks): Tray {
+  tray?.destroy();
+  tray = new Tray(trayIconImage());
+  tray.setToolTip('截图工具');
+  nativeTheme.on('updated', onThemeUpdated);
 
   // 左键 = 主窗口显示 / 隐藏开关（两平台一致）；截图走快捷键 / 右键菜单
   tray.on('click', () => cb.onToggleMain());
-  // Windows 不会自动弹右键菜单，必须显式调用
+  // Windows 不会自动弹右键菜单，必须显式调用；每次弹出前重建菜单以刷新倒计时文案
   tray.on('right-click', () => {
-    tray?.popUpContextMenu(menu);
+    tray?.popUpContextMenu(buildTrayMenu(cb));
   });
 
   return tray;
