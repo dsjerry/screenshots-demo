@@ -25,12 +25,13 @@ body {
 }
 
 .bar {
+  box-sizing: border-box;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
   height: 100%;
-  padding: 0 12px;
+  padding: 4px 12px;
   /* 半透明底直接透出背后的录制画面；这里同样不能用 backdrop-filter ——
      Windows 上它会把透明窗口的合成面变成不透明 */
   background: rgba(18, 20, 24, 0.76);
@@ -41,6 +42,14 @@ body {
   font-size: 12px;
   -webkit-app-region: drag;
   app-region: drag;
+}
+
+.bar-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
 }
 
 .status {
@@ -61,6 +70,16 @@ body {
 #hint {
   font-size: 11px;
   color: rgba(215, 218, 222, 0.75);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 第二行说明：单屏限制 / 预计容量建议（不挤占尺寸与帧数行） */
+.notice {
+  font-size: 10px;
+  line-height: 1.3;
+  color: #f0b95b;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -143,7 +162,7 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   padding: 8px 12px;
   background: rgba(18, 20, 24, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -180,6 +199,75 @@ body {
   text-overflow: ellipsis;
 }
 
+/* 实际保留时段 + 停止原因；右侧放「打开所在文件夹」 */
+.result-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#result-retained {
+  min-width: 0;
+  font-size: 11px;
+  color: rgba(215, 218, 222, 0.85);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#reveal {
+  flex: none;
+  margin-left: auto;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d7dade;
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+#reveal:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+/* 导出进度 / 结果 / 错误（可见的两行结果区） */
+.result-msg {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-height: 28px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: rgba(215, 218, 222, 0.8);
+  overflow: hidden;
+}
+
+.result[data-tone='ok'] .result-msg {
+  color: #7bd88f;
+}
+
+.result[data-tone='warn'] .result-msg {
+  color: #f0b95b;
+}
+
+.result[data-tone='error'] .result-msg {
+  color: #ff6b5e;
+}
+
+.result-note {
+  font-size: 10px;
+  line-height: 1.3;
+  color: rgba(215, 218, 222, 0.52);
+}
+
 .result-actions {
   display: flex;
   gap: 6px;
@@ -189,6 +277,82 @@ body {
   /* 下拉要和按钮一样高，否则整行不在一条基线上 */
   height: 26px;
   padding: 0 4px;
+  color-scheme: dark;
+}
+
+.result-actions button:disabled,
+.result-actions select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---------------- 「继续 / 放弃录制」确认弹层 ---------------- */
+.confirm {
+  position: absolute;
+  inset: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 12px;
+  background: rgba(18, 20, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+  color: #d7dade;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.confirm-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.confirm-desc {
+  font-size: 11px;
+  color: rgba(215, 218, 222, 0.75);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.confirm-actions button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d7dade;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.confirm-actions button:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.confirm-actions button.primary {
+  background: rgba(47, 111, 237, 0.9);
+  color: #ffffff;
+}
+
+.confirm-actions button.danger:hover {
+  background: rgba(255, 59, 48, 0.85);
+  color: #ffffff;
 }
 
 /* ---------------- 录制期间的工具条 ----------------

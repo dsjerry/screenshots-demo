@@ -5,7 +5,7 @@ import { CH } from './shared/channels';
 import { registerIpc } from './main-process/ipc';
 import { forwardRendererLogs } from './main-process/renderer-log';
 import { beginSnip, cancelSnip, ensureScreenAccess, getSnipper, initSnip, startRecordFlow } from './main-process/snip';
-import { cancelRecording } from './main-process/record-capture';
+import { cancelRecording, focusRecordingBar, isRecording } from './main-process/record-capture';
 import { createTray, destroyTray, getTrayBounds } from './main-process/tray';
 import { hideHudCatchers, setHudDismissCallback, showHudCatchers } from './main-process/hud-catcher';
 import { getSettings } from './main-process/settings';
@@ -354,21 +354,28 @@ function focusMainWindow(): void {
 /** 当前生效的全局快捷键（accelerator 字符串） */
 let currentHotkey = '';
 
+/**
+ * 请求开始截图 / 把焦点还给录制控制条。
+ *
+ * 正在录制或还有未导出的内容时，**绝不取消录制** —— 只把焦点还给控制条，
+ * 避免误按截图键把整段录制干掉；其余情况才重启截图会话。
+ */
+function requestSnip(restart: boolean): void {
+  if (isRecording()) {
+    focusRecordingBar();
+    return;
+  }
+  if (restart) cancelSnip('shortcut-restart');
+  void beginSnip();
+}
+
 /** 注册（替换）全局截图快捷键；失败返回 false 且保持原键不变。 */
 function applyHotkey(acc: string): boolean {
   if (currentHotkey) globalShortcut.unregister(currentHotkey);
-  const ok = globalShortcut.register(acc, () => {
-    // 截图进行中再次触发 → 干净地重启会话
-    cancelSnip('shortcut-restart');
-    void beginSnip();
-  });
+  const ok = globalShortcut.register(acc, () => requestSnip(true));
   if (!ok) {
     console.warn(`[app] 全局快捷键 ${acc} 注册失败，可能已被其他程序占用`);
-    if (currentHotkey)
-      globalShortcut.register(currentHotkey, () => {
-        cancelSnip('shortcut-restart');
-        void beginSnip();
-      });
+    if (currentHotkey) globalShortcut.register(currentHotkey, () => requestSnip(true));
     return false;
   }
   currentHotkey = acc;
@@ -414,9 +421,9 @@ app.whenReady().then(async () => {
   createMainWindow();
 
   createTray({
-    onSnip: () => void beginSnip(),
+    onSnip: () => requestSnip(false),
     onSnipDelay: (ms) => {
-      setTimeout(() => void beginSnip(), ms);
+      setTimeout(() => requestSnip(false), ms);
     },
     onRecord: () => startRecordFlow(),
     onShowMain: () => showMainWindow(),

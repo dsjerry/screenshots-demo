@@ -26,6 +26,8 @@ const api: ScreenshotsApi = {
     timeline: () => ipcRenderer.invoke(CH.recordTimeline),
     format: (payload) => ipcRenderer.invoke(CH.recordAction, { kind: 'format', format: payload.format }),
     export: (payload) => ipcRenderer.invoke(CH.recordExport, payload),
+    reveal: (target) => ipcRenderer.invoke(CH.recordReveal, { path: target }),
+    closeRequest: (cb) => on(CH.recordCloseRequest, () => cb()),
   },
   history: {
     boot: () => ipcRenderer.invoke(CH.historyBoot),

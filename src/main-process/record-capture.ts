@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, screen } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, screen, shell } from 'electron';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { captureDisplays } from 'electron-snip';
@@ -6,17 +6,28 @@ import { forwardRendererLogs } from './renderer-log';
 import { getSettings } from './settings';
 import { CH } from '../shared/channels';
 import { toBlob } from 'electron-snip/utils';
+import {
+  checkRecordBudget,
+  computeRecordBudget,
+  effectiveElapsedMs,
+  frameBytesFor,
+  isNearLimit,
+  RECORD_FPS,
+} from '../shared/record-budget';
+import { frameBoxFor, frameSizeFor } from '../shared/selection';
 import type {
   DisplayShot,
   Point,
   RecordActionPayload,
   RecordActionResult,
+  RecordBudgetInfo,
   RecordBrushPayload,
   RecordClickPayload,
   RecordExportPayload,
   RecordFormat,
   RecordPhase,
   RecordStatusPayload,
+  RecordStopReason,
   RecordTimelinePayload,
   Rect,
   Shape,
@@ -43,15 +54,17 @@ import type {
  */
 
 /** 目标帧率；抓屏本身受 desktopCapturer 限制，实测 10fps 是稳定档 */
-const FPS = 10;
+const FPS = RECORD_FPS;
 /** 控制条尺寸（DIP）—— 比可视区大 8px，给圆角与投影留呼吸空间（见 record.css） */
 const BAR_W = 440;
 const BAR_H = 96;
+/** 结果页（停止后）抬高窗口：保留时段 + 提示消息 + 操作行 + 历史说明 */
+const BAR_RESULT_H = 168;
 /** 工具条窗口尺寸（DIP）：紧凑两行工具条最宽约 382×74（箭头样式行），留 8px 内边距与向下弹出的名称提示 */
 const TOOLBAR_W = 400;
 const TOOLBAR_H = 120;
-/** 单次录制的上限，防止忘了停把内存吃光（GIF 体积随帧数线性增长） */
-const MAX_DURATION_MS = 5 * 60 * 1000;
+/** 连续抓帧失败达到该次数就自动停止（保留已采集内容，不再空转） */
+const MAX_CAPTURE_FAILURES = 3;
 
 export interface RecordSessionOptions {
   /** 选区所在屏的抓屏（第一帧直接用它，省一次抓屏，也不会有「第一帧是旧画面」） */
@@ -108,12 +121,30 @@ interface RecorderState {
   started: boolean;
   /** 标注模式当前开关（标注层页面晚加载时补发用） */
   inking: boolean;
+  /** 按实际像素算出的容量预算（主进程逐帧闸门） */
+  budget: RecordBudgetInfo;
+  /** 停止原因（结果页显示，提前停止必须有可见原因） */
+  stopReason: RecordStopReason | null;
+  /** 连续抓帧失败次数 */
+  captureFailures: number;
+  /** 上一次推状态时的近上限标记（80% 时立即推一次提示） */
+  nearLimit: boolean;
 }
 
 let state: RecorderState | null = null;
 
 export function isRecording(): boolean {
   return state !== null;
+}
+
+/** 全局快捷键在录制 / 未导出时只把焦点还给控制条，绝不取消录制 */
+export function focusRecordingBar(): boolean {
+  const s = state;
+  if (!s || s.bar.isDestroyed()) return false;
+  s.bar.show();
+  if (process.platform === 'darwin') app.focus({ steal: true });
+  s.bar.focus();
+  return true;
 }
 
 /** 控制条已经加载完、可以收帧（在此之前抓的帧要丢弃，否则会压在 boot 之前） */
@@ -160,8 +191,12 @@ export function startRecording(opts: RecordSessionOptions): boolean {
   bar.setContentProtection(true);
   forwardRendererLogs(bar, 'record');
 
-  const barRect = barBoundsFor(opts.region, d.bounds);
+  const barRect = barBoundsFor(opts.region, d.bounds, BAR_H);
   bar.setBounds(barRect);
+
+  // 预算按**实际像素**算（不是按 DIP）：retina 屏的帧字节数翻四倍
+  const size = frameSizeFor(opts.shot, opts.region);
+  const budget = computeRecordBudget(frameBytesFor(size.width, size.height));
 
   state = {
     bar,
@@ -183,9 +218,20 @@ export function startRecording(opts: RecordSessionOptions): boolean {
     sourceApp: opts.sourceApp,
     started: false,
     inking: false,
+    budget,
+    stopReason: null,
+    captureFailures: 0,
+    nearLimit: false,
   };
   barReady = false;
   endHook = opts.onEnd ?? null;
+
+  // 系统关闭请求（Alt+F4 等）不直接终止：先让控制条弹「继续 / 放弃录制」确认
+  bar.on('close', (event) => {
+    if (state?.bar !== bar) return;
+    event.preventDefault();
+    if (!bar.isDestroyed()) bar.webContents.send(CH.recordCloseRequest);
+  });
 
   bar.on('closed', () => {
     if (state?.bar !== bar) return;
@@ -214,7 +260,9 @@ export function startRecording(opts: RecordSessionOptions): boolean {
       state.timer = setInterval(() => void grabFrame(), Math.round(1000 / FPS));
       console.log(
         `[record] 开始录制 display=${opts.shot.displayId} ` +
-          `region=${Math.round(opts.region.width)}x${Math.round(opts.region.height)} format=${opts.format}`,
+          `region=${Math.round(opts.region.width)}x${Math.round(opts.region.height)} ` +
+          `frame=${size.width}x${size.height} format=${opts.format} ` +
+          `budget=${budget.capacityFrames}帧/${Math.round(budget.estimatedMs / 100) / 10}秒`,
       );
     })
     .catch((err: unknown) => {
@@ -250,20 +298,26 @@ export function cancelRecording(): void {
 
 /** 当前录制状态（推给控制条，也用于主进程日志） */
 function statusPayload(s: RecorderState): RecordStatusPayload {
+  const elapsed = elapsedMs(s);
+  const gate = checkRecordBudget(s.budget, s.frames, elapsed, s.busy ? 1 : 0, FPS);
   return {
     phase: s.phase,
     frames: s.frames,
-    elapsed: elapsedMs(s),
+    elapsed,
     width: s.width,
     height: s.height,
     region: s.region,
     format: s.format,
+    budget: s.budget,
+    usedBytes: s.frames * s.budget.frameBytes,
+    nearLimit: isNearLimit(s.budget, s.frames, elapsed),
+    remainingMs: gate.remainingMs,
+    stopReason: s.stopReason ?? undefined,
   };
 }
 
 function elapsedMs(s: RecorderState): number {
-  const now = s.pausedAt > 0 ? s.pausedAt : performance.now();
-  return Math.max(0, Math.round(now - s.startedAt - s.pausedTotal));
+  return effectiveElapsedMs(s.startedAt, s.pausedAt, s.pausedTotal, performance.now());
 }
 
 function pushStatus(s: RecorderState): void {
@@ -276,25 +330,57 @@ function pushStatus(s: RecorderState): void {
 async function grabFrame(): Promise<void> {
   const s = state;
   if (!s || s.busy || s.phase !== 'recording') return;
-  if (elapsedMs(s) > MAX_DURATION_MS) {
-    console.warn('[record] 达到时长上限，自动停止');
-    stopRecordingTimer();
-    s.phase = 'stopped';
-    pushStatus(s);
+  // 发下一帧之前先过预算闸门（预留在途帧空间）
+  const gate = checkRecordBudget(s.budget, s.frames, elapsedMs(s), s.busy ? 1 : 0, FPS);
+  if (!gate.allowed && gate.reason) {
+    stopSession(s, gate.reason);
     return;
   }
   s.busy = true;
   try {
     const d = screen.getAllDisplays().find((x) => x.id === s.displayId);
-    if (!d) throw new Error('显示器已断开');
+    if (!d) {
+      if (state === s) stopSession(s, 'display-lost');
+      return;
+    }
     const [shot] = await captureDisplays([d], screen.getAllDisplays(), true);
     if (state !== s) return;
+    s.captureFailures = 0;
     await pushFrame(shot);
   } catch (err) {
     console.error('[record] 抓帧失败', err);
+    if (state === s) {
+      s.captureFailures += 1;
+      if (s.captureFailures >= MAX_CAPTURE_FAILURES) stopSession(s, 'capture-failed');
+    }
   } finally {
     if (state === s) s.busy = false;
   }
+}
+
+/** 停止录制并进入导出页（保留已采集帧；提前停止必须带上原因） */
+function stopSession(s: RecorderState, reason: RecordStopReason): void {
+  if (state !== s || s.phase === 'stopped') return;
+  stopRecordingTimer();
+  s.phase = 'stopped';
+  s.stopReason = reason;
+  resizeBarForResult(s);
+  pushStatus(s);
+  if (reason !== 'user') {
+    console.warn(`[record] 自动停止 reason=${reason} frames=${s.frames} elapsed=${elapsedMs(s)}ms`);
+  } else {
+    console.log(`[record] 停止录制 frames=${s.frames} elapsed=${elapsedMs(s)}ms`);
+  }
+}
+
+/** 进入导出页时抬高控制条窗口，并在原屏幕内重新摆放 */
+function resizeBarForResult(s: RecorderState): void {
+  if (s.bar.isDestroyed()) return;
+  const d = screen.getAllDisplays().find((x) => x.id === s.displayId);
+  if (!d) return;
+  const bounds = barBoundsFor(s.region, d.bounds, BAR_RESULT_H);
+  s.barRect = bounds;
+  s.bar.setBounds(bounds);
 }
 
 /** 裁剪 + 推给控制条。所有帧尺寸一致，渲染进程据此分配画布。 */
@@ -310,10 +396,26 @@ async function pushFrame(shot: DisplayShot): Promise<void> {
   s.frames += 1;
   s.width = frame.width;
   s.height = frame.height;
+  const at = Math.round(elapsedMs(s));
   // at 用主进程时钟（暂停时冻结）：控制条拿它对齐标注快照，别用渲染进程自己的钟
-  s.bar.webContents.send(CH.recordFrame, { ...frame, at: Math.round(elapsedMs(s)) });
-  // 每秒最多推 4 次状态，够刷时长又不刷屏
-  if (s.frames % Math.max(1, Math.round(FPS / 4)) === 0) pushStatus(s);
+  s.bar.webContents.send(CH.recordFrame, { ...frame, at });
+  // 满额即停：最后一帧发完就自动进入导出页，不再静默丢开头
+  const next = checkRecordBudget(s.budget, s.frames, at, 0, FPS);
+  if (!next.allowed && next.reason) {
+    stopSession(s, next.reason);
+    return;
+  }
+  // 达到 80% 立即推一次状态（提示「即将达到容量上限」），其余每秒最多推 4 次
+  const near = isNearLimit(s.budget, s.frames, at);
+  if (near !== s.nearLimit || s.frames % Math.max(1, Math.round(FPS / 4)) === 0) {
+    s.nearLimit = near;
+    pushStatus(s);
+  }
+}
+
+function cropBox(shot: DisplayShot, region: Rect): { x0: number; y0: number; w: number; h: number } {
+  const box = frameBoxFor(shot, region);
+  return { x0: box.x0, y0: box.y0, w: box.width, h: box.height };
 }
 
 /**
@@ -323,12 +425,7 @@ async function pushFrame(shot: DisplayShot): Promise<void> {
  * 保证相邻帧的边界落在同一整数上（换帧时不抖）。
  */
 export function cropShot(shot: DisplayShot, region: Rect): { pixels: Uint8Array; width: number; height: number } {
-  const x0 = Math.max(0, Math.round((region.x - shot.bounds.x) * shot.scaleX));
-  const y0 = Math.max(0, Math.round((region.y - shot.bounds.y) * shot.scaleY));
-  const x1 = Math.min(shot.imageWidth, Math.round((region.x + region.width - shot.bounds.x) * shot.scaleX));
-  const y1 = Math.min(shot.imageHeight, Math.round((region.y + region.height - shot.bounds.y) * shot.scaleY));
-  const w = Math.max(1, x1 - x0);
-  const h = Math.max(1, y1 - y0);
+  const { x0, y0, w, h } = cropBox(shot, region);
   const out = new Uint8Array(w * h * 4);
   for (let row = 0; row < h; row++) {
     const srcStart = ((y0 + row) * shot.imageWidth + x0) * 4;
@@ -341,19 +438,19 @@ export function cropShot(shot: DisplayShot, region: Rect): { pixels: Uint8Array;
  * 控制条位置：优先贴选区下方，放不下翻到上方，再不行贴屏底。
  * 水平方向以选区中心对齐，并夹回屏内 8px 内边距。
  */
-function barBoundsFor(region: Rect, display: Rect): Electron.Rectangle {
+function barBoundsFor(region: Rect, display: Rect, height: number = BAR_H): Electron.Rectangle {
   const x = Math.min(
     Math.max(display.x + 8, Math.round(region.x + region.width / 2 - BAR_W / 2)),
     display.x + display.width - BAR_W - 8,
   );
   let y = Math.round(region.y + region.height + 12);
-  if (y + BAR_H > display.y + display.height) {
-    y = Math.round(region.y - BAR_H - 12);
+  if (y + height > display.y + display.height) {
+    y = Math.round(region.y - height - 12);
   }
   if (y < display.y) {
-    y = display.y + display.height - BAR_H - 8;
+    y = display.y + display.height - height - 8;
   }
-  return { x, y, width: BAR_W, height: BAR_H };
+  return { x, y, width: BAR_W, height };
 }
 
 /**
@@ -408,10 +505,7 @@ export function onRecordAction(senderId: number, payload: RecordActionPayload): 
       return { ok: true };
     case 'stop':
       if (s.phase === 'stopped') return { ok: true };
-      stopRecordingTimer();
-      s.phase = 'stopped';
-      pushStatus(s);
-      console.log(`[record] 停止录制 frames=${s.frames} elapsed=${elapsedMs(s)}ms`);
+      stopSession(s, 'user');
       return { ok: true };
     case 'cancel':
       cancelRecording();
@@ -733,7 +827,9 @@ function ensureToolbarWindow(): BrowserWindow | null {
  * - `save`：一律弹对话框。帧序列选的是**目录**（在里面新建一个带时间戳的
  *   子目录，不往用户选的位置里混文件）。
  */
-export async function onRecordExport(payload: RecordExportPayload): Promise<RecordActionResult> {
+export async function onRecordExport(senderId: number, payload: RecordExportPayload): Promise<RecordActionResult> {
+  const session = state;
+  if (!session || session.bar.webContents.id !== senderId) return { ok: false, error: '录制会话已结束' };
   try {
     if (payload.format === 'png-sequence') {
       const files = payload.files ?? [];
@@ -745,11 +841,17 @@ export async function onRecordExport(payload: RecordExportPayload): Promise<Reco
         const name = `frame-${String(i).padStart(4, '0')}.png`;
         await fs.writeFile(path.join(dir, name), Buffer.from(files[i]));
       }
-      const manifest = { fps: FPS, frames: files.length, width: state?.width ?? 0, height: state?.height ?? 0 };
+      const manifest = {
+        fps: FPS,
+        frames: files.length,
+        width: session.width,
+        height: session.height,
+        stopReason: session.stopReason ?? 'user',
+      };
       await fs.writeFile(path.join(dir, 'frames.json'), JSON.stringify(manifest, null, 2), 'utf8');
       clipboard.writeText(dir);
       console.log(`[record] PNG 序列已写入 ${dir}（${files.length} 帧）`);
-      return { ok: true, path: dir };
+      return { ok: true, path: dir, saved: true, frames: files.length };
     }
 
     const data = payload.data;
@@ -759,7 +861,8 @@ export async function onRecordExport(payload: RecordExportPayload): Promise<Reco
 
     if (payload.kind === 'copy') {
       // 同时也落一份盘：视频类内容粘到聊天窗口时不少应用只认文件路径。
-      // 落盘失败不打断「复制」—— 图像进剪贴板才是这条路径的主目的
+      // 落盘失败不打断「复制」—— 图像进剪贴板才是这条路径的主目的，
+      // 返回值里如实标 saved=false，控制条提示「已复制，另存失败」
       let target: string | null = null;
       try {
         target = await writeToSaveDir(data, suggested);
@@ -775,7 +878,7 @@ export async function onRecordExport(payload: RecordExportPayload): Promise<Reco
           ...(target ? { 'text/plain': target } : {}),
         }),
       ]);
-      return { ok: true, path: target ?? undefined };
+      return { ok: true, path: target ?? undefined, saved: target !== null };
     }
 
     const target = await pickTargetFile(suggested, payload.format);
@@ -783,9 +886,25 @@ export async function onRecordExport(payload: RecordExportPayload): Promise<Reco
     await fs.writeFile(target, Buffer.from(data));
     clipboard.writeText(target);
     console.log(`[record] 录制已保存 ${target}`);
-    return { ok: true, path: target };
+    return { ok: true, path: target, saved: true };
   } catch (err) {
     console.error('[record] 导出失败', err);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** 「打开所在文件夹」：文件用 showItemInFolder 定位，帧序列目录直接打开 */
+export async function revealRecordPath(senderId: number, target: string): Promise<RecordActionResult> {
+  const s = state;
+  if (!s || s.bar.webContents.id !== senderId) return { ok: false, error: '录制会话已结束' };
+  if (!target) return { ok: false, error: '没有可显示的路径' };
+  try {
+    const stat = await fs.stat(target);
+    if (stat.isDirectory()) await shell.openPath(target);
+    else shell.showItemInFolder(target);
+    return { ok: true, path: target };
+  } catch (err) {
+    console.error('[record] 打开所在文件夹失败', err);
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

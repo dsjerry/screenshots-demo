@@ -20,6 +20,9 @@ import {
   onRecordBrush,
   onRecordInk,
   onRecordShapes,
+  focusRecordingBar,
+  isRecording,
+  revealRecordPath,
   takeTimeline,
 } from './record-capture';
 
@@ -98,7 +101,14 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   // ---------------------------------------------------------- 截图会话
-  ipcMain.handle(CH.appStartSnip, () => beginSnip());
+  ipcMain.handle(CH.appStartSnip, () => {
+    // 录制 / 未导出内容存在时不新开截图会话（会把录制取消掉），只聚焦控制条
+    if (isRecording()) {
+      focusRecordingBar();
+      return;
+    }
+    return beginSnip();
+  });
 
   // -------------------------------------------------------- 录屏 / GIF
   // 控制条与标注层共用同一份 record.html：动作按 webContents.id 校验归属，
@@ -112,7 +122,10 @@ export function registerIpc(ctx: AppContext): void {
   );
   ipcMain.handle(CH.recordClick, (event, payload: RecordClickPayload) => onRecordClick(event.sender.id, payload));
   ipcMain.handle(CH.recordTimeline, (event) => takeTimeline(event.sender.id));
-  ipcMain.handle(CH.recordExport, (_event, payload: RecordExportPayload) => onRecordExport(payload));
+  ipcMain.handle(CH.recordExport, (event, payload: RecordExportPayload) => onRecordExport(event.sender.id, payload));
+  ipcMain.handle(CH.recordReveal, (event, payload: { path: string }) =>
+    revealRecordPath(event.sender.id, payload.path),
+  );
 
   // -------------------------------------------------------- 滚动截长图
 }

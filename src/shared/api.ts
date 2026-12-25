@@ -48,6 +48,10 @@ export interface ScreenshotsApi {
     timeline(): Promise<RecordTimelinePayload | null>;
     /** 导出（复制 = 路径进剪贴板；保存 = 弹目录选择） */
     export(payload: RecordExportPayload): Promise<RecordActionResult>;
+    /** 在系统文件管理器中显示已导出的文件 / 帧序列目录 */
+    reveal(path: string): Promise<RecordActionResult>;
+    /** 控制条收到系统关闭请求（Alt+F4 等）：渲染进程弹「继续 / 放弃录制」确认 */
+    closeRequest(cb: () => void): () => void;
   };
   history: {
     /** 拉取历史快照（条目元数据 + 版本号 + 异常提示）；加载完成前会等待初始化 */
