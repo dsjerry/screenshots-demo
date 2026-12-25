@@ -36,6 +36,8 @@ const startHotkey = document.getElementById('start-hotkey') as HTMLElement;
 const snipMenuBtn = document.getElementById('snip-menu-btn') as HTMLButtonElement;
 const snipMenu = document.getElementById('snip-menu') as HTMLDivElement;
 const snipDelayBtns = [3, 5, 10].map((sec) => document.getElementById(`snip-delay-${sec}`) as HTMLButtonElement);
+const snipLastSelectionBtn = document.getElementById('snip-last-selection') as HTMLButtonElement;
+const snipLastSelectionSep = document.getElementById('snip-last-selection-sep') as HTMLDivElement;
 const recordBtn = document.getElementById('record') as HTMLButtonElement;
 const pinClipboardBtn = document.getElementById('pin-clipboard') as HTMLButtonElement;
 const delayBar = document.getElementById('delay-bar') as HTMLDivElement;
@@ -248,6 +250,30 @@ delayCancelBtn.addEventListener('click', () => {
     .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
 });
 
+// ---------------------------------------------------------------- 上次选区
+
+/**
+ * 主进程只在成功复制 / 保存 / 钉住后保留上次选区（仅内存，重启清空）。
+ * HUD 只关心「有没有」：截图下拉菜单里的「上次选区」随之显示 / 隐藏。
+ * 打开 / 聚焦时主动查一次，主进程也会广播状态变化。
+ */
+function applyLastSelectionState(available: boolean): void {
+  snipLastSelectionBtn.hidden = !available;
+  snipLastSelectionBtn.disabled = !available;
+  snipLastSelectionSep.hidden = !available;
+}
+
+async function refreshLastSelectionState(): Promise<void> {
+  try {
+    const state = await window.api.app.lastSelectionState();
+    applyLastSelectionState(state.available);
+  } catch {
+    // 查询失败不影响首页其它功能
+  }
+}
+
+window.api.app.onLastSelectionChanged((state) => applyLastSelectionState(state.available));
+
 // ---------------------------------------------------------------- 截图下拉菜单
 
 function openSnipMenu(): void {
@@ -298,6 +324,18 @@ for (const sec of DELAY_OPTIONS) {
       .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
   });
 }
+
+// 上次选区：带上次成功导出的范围重新抓取并预选；同样先收 HUD（window.close 模式）
+snipLastSelectionBtn.addEventListener('click', () => {
+  closeSnipMenu();
+  homeFeedback.clear();
+  void window.api.app
+    .startSnipWithLastSelection()
+    .then(() => {
+      window.close();
+    })
+    .catch((err: unknown) => homeFeedback.set(errorMessage(err), 'danger'));
+});
 
 // ---------------------------------------------------------------- 设置页
 
@@ -731,11 +769,14 @@ document.addEventListener('visibilitychange', () => {
   void refreshRecent();
   // 重新打开 HUD：倒计时可能已开始 / 被替换 / 已取消，重查一次再续本地走秒
   void refreshDelayState();
+  // 上次选区可能在截图会话里成功导出或被清除
+  void refreshLastSelectionState();
 });
 
 window.addEventListener('focus', () => {
   void refreshRecent();
   void refreshDelayState();
+  void refreshLastSelectionState();
 });
 
 // ---------------------------------------------------------------- 初始化
@@ -743,4 +784,5 @@ window.addEventListener('focus', () => {
 void loadSettings();
 void refreshRecent();
 void refreshDelayState();
+void refreshLastSelectionState();
 updateGlassTransparencyPreview(35);

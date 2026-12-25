@@ -68,11 +68,14 @@
             aria-label="更多截图方式"
             title="更多截图方式"
           ></button>
-          <!-- 延迟截图菜单：3 / 5 / 10 秒共用主进程的可取消倒计时（再次选择会替换旧任务） -->
+          <!-- 延迟截图菜单：3 / 5 / 10 秒共用主进程的可取消倒计时（再次选择会替换旧任务）；
+               上次选区只在主进程有内存记录（首次成功复制 / 保存 / 钉住后）才显示 -->
           <div id="snip-menu" class="ui-menu snip-menu" role="menu" aria-label="更多截图方式" hidden>
             <button id="snip-delay-3" type="button" class="ui-menu-item" role="menuitem">3 秒后截图</button>
             <button id="snip-delay-5" type="button" class="ui-menu-item" role="menuitem">5 秒后截图</button>
             <button id="snip-delay-10" type="button" class="ui-menu-item" role="menuitem">10 秒后截图</button>
+            <div id="snip-last-selection-sep" class="ui-menu-sep" role="separator" hidden></div>
+            <button id="snip-last-selection" type="button" class="ui-menu-item" role="menuitem" hidden>上次选区</button>
           </div>
         </div>
 

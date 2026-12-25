@@ -27,7 +27,7 @@ import {
   initDelayedSnip,
   scheduleDelayedSnip,
 } from './main-process/delayed-snip';
-import type { ClipboardPinResult, DelayStatePayload } from './shared/types';
+import type { ClipboardPinResult, DelayStatePayload, LastSelectionStatePayload } from './shared/types';
 
 // macOS：纯菜单栏应用（Shottr 形态）—— 无 Dock 图标、不占 Cmd+Tab。
 // 必须在 ready 之前声明 accessory：ready（didFinishLaunching）之后再调
@@ -401,6 +401,12 @@ function broadcastDelayState(state: DelayStatePayload | null): void {
   mainWindow.webContents.send(CH.appDelayChanged, state);
 }
 
+/** 「上次选区」可用状态变化：推给 HUD 刷新截图菜单项（隐藏时也收，打开时会再查一次） */
+function broadcastLastSelection(available: boolean): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(CH.appLastSelectionChanged, { available } satisfies LastSelectionStatePayload);
+}
+
 function focusMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
     mainWindow.focus();
@@ -519,6 +525,7 @@ app.whenReady().then(async () => {
   await initSnip({
     isMainWindow: (win) => win === mainWindow,
     broadcastAppState,
+    broadcastLastSelection,
     focusMainWindow,
   });
 

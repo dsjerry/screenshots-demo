@@ -259,6 +259,11 @@ export interface AppNoticePayload {
   level?: 'info' | 'warn' | 'error';
 }
 
+/** 「上次选区」可用状态（查询 / 广播共用）：仅主进程内存，重启清空 */
+export interface LastSelectionStatePayload {
+  available: boolean;
+}
+
 /**
  * 延迟截图倒计时状态（主进程广播 / HUD 查询共用）。
  * 当前没有等待中的任务时整体为 null。

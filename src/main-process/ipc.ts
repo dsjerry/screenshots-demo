@@ -11,12 +11,20 @@ import type {
   HistoryActionKind,
   HistoryPreviewPayload,
   HotkeyStatusPayload,
+  LastSelectionStatePayload,
   SettingsPatch,
   Shape,
 } from '../shared/types';
 import { getSettings, setSettings } from './settings';
 import * as history from './history';
-import { beginSnip, getSnipper, installScrollAction, startRecordFlow } from './snip';
+import {
+  beginSnip,
+  beginSnipWithLastSelection,
+  getSnipper,
+  hasLastSelection,
+  installScrollAction,
+  startRecordFlow,
+} from './snip';
 import {
   onRecordAction,
   onRecordClick,
@@ -128,6 +136,20 @@ export function registerIpc(ctx: AppContext): void {
     }
     return beginSnip();
   });
+
+  // HUD 截图菜单「上次选区」：带内存里的上次选区启动；无有效值（菜单陈旧 / 已清）时
+  // 宿主自己回退普通框选（不接受任何渲染端参数）
+  ipcMain.handle(CH.appStartSnipLastSelection, () => {
+    ctx.cancelDelayedSnip();
+    if (isRecording()) {
+      focusRecordingBar();
+      return;
+    }
+    return beginSnipWithLastSelection();
+  });
+
+  // HUD 打开 / 聚焦时查询「上次选区」是否可用（仅内存，重启清空）
+  ipcMain.handle(CH.appLastSelection, (): LastSelectionStatePayload => ({ available: hasLastSelection() }));
 
   // HUD「录制」：直接进入现有 startRecordFlow（框选后移交录制），录制中只聚焦控制条
   ipcMain.handle(CH.appStartRecord, () => {

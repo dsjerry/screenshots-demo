@@ -33,6 +33,12 @@ export const CH = {
   appState: 'app:state',
   appNotice: 'app:notice',
   appStartSnip: 'app:startSnip',
+  /** HUD 截图菜单「上次选区」：带上内存里的上次选区启动截图 */
+  appStartSnipLastSelection: 'app:startSnipLastSelection',
+  /** 查询主进程是否存有上次选区（HUD 打开 / 聚焦时刷新菜单项） */
+  appLastSelection: 'app:lastSelection',
+  /** 主进程广播：上次选区从无到有 / 被清除（布局变化或区域无效） */
+  appLastSelectionChanged: 'app:lastSelectionChanged',
   /** HUD「录制」按钮：进入现有 startRecordFlow（框选后移交录制） */
   appStartRecord: 'app:startRecord',
   /** 延迟截图（HUD 下拉与托盘共用同一可取消任务） */

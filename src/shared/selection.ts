@@ -1,22 +1,15 @@
 import type { Rect } from './types';
 
 /**
- * 选区边界比较 —— 纯逻辑（宿主侧的长图 / OCR / 录制动作共用）。
+ * 选区几何辅助 —— 纯逻辑（宿主侧的长图 / OCR / 录制动作共用）。
  *
- * electron-snip 的 `pickSingleDisplay()` 按「与各屏的最大交集」裁出一块屏上的
- * 区域。跨屏选区会被裁掉一部分：宿主拿原选区与裁后区域比四条边，不一致就是
- * 被裁过，要提示用户把选区移到同一块屏幕，而不是静默只处理较大的一侧。
+ * 跨屏判断已交给 electron-snip（`SnipActionContext.isSingleDisplay()` /
+ * `PickOptions.singleDisplay`）：宿主不再自己比较原选区与 `pickSingleDisplay()`
+ * 裁后区域的四条边。这里只剩长图最小尺寸与录制帧盒换算。
  */
 
 /** 长图最小边长（DIP）：小于它滚不出重叠区域 */
 export const MIN_SCROLL_REGION_DIP = 64;
-
-/** 选区四条边是否一致（容差内视为相同；跨屏被裁时边会差出整块屏的距离） */
-export function sameRectEdges(a: Rect, b: Rect, tolerance = 0.5): boolean {
-  const edgesA = [a.x, a.y, a.x + a.width, a.y + a.height];
-  const edgesB = [b.x, b.y, b.x + b.width, b.y + b.height];
-  return edgesA.every((edge, i) => Math.abs(edge - edgesB[i]) <= tolerance);
-}
 
 /** 长图选区是否满足最小边长（宽或高不足则拦截） */
 export function isScrollRegionTooSmall(region: Rect, min = MIN_SCROLL_REGION_DIP): boolean {
