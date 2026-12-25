@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -11,106 +11,180 @@
   </head>
   <body>
     <main class="shell">
-      <header class="head">
-        <span class="logo" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24">
-            <defs>
-              <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
-                <stop stop-color="#19346f" />
-                <stop offset="1" stop-color="#4d82f8" />
-              </linearGradient>
-              <linearGradient id="logo-glint" x1="0" y1="0" x2="1" y2="1">
-                <stop stop-color="#f7ffca" />
-                <stop offset="1" stop-color="#a0fff0" />
-              </linearGradient>
-            </defs>
-            <rect x="1" y="1" width="22" height="22" rx="7" fill="url(#logo-bg)" />
-            <rect x="5.5" y="5.5" width="13" height="13" rx="3.6" fill="#eef9ff" />
-            <rect x="8" y="8" width="8" height="5.6" rx="1.6" fill="#2d5fe6" />
-            <circle cx="14" cy="9.8" r="0.9" fill="#fff0b0" />
-            <path d="M8 13.6c1.6-1.6 3-2 4.4-.8 1.2 1 2.2.8 3.6-.4v1.2H8Z" fill="#112a6f" />
-            <path
-              d="M8.2 6.8h-.9a.8.8 0 0 0-.8.8v.9m8.3-1.7h.9a.8.8 0 0 1 .8.8v.9m-9.2 7.8v.9a.8.8 0 0 0 .8.8h.9m8.3-1.7v.9a.8.8 0 0 1-.8.8h-.9"
-              fill="none"
-              stroke="#3b7cff"
-              stroke-linecap="round"
-              stroke-width="1.1"
-            />
-            <circle cx="12" cy="16.2" r="0.9" fill="#2d6cff" />
-            <path
-              d="M18.2 3.6c.3 1.1.6 1.4 1.7 1.7-1.1.3-1.4.6-1.7 1.7-.3-1.1-.6-1.4-1.7-1.7 1.1-.3 1.4-.6 1.7-1.7Z"
-              fill="url(#logo-glint)"
-            />
-          </svg>
-        </span>
-        <h1>截图工具</h1>
-      </header>
+      <!-- 首页（首屏）：最近四张 + 主操作，设置换到同窗口的二级页 -->
+      <div class="page page-home" id="page-home">
+        <header class="hud-head">
+          <div class="brand">
+            <span class="logo" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24">
+                <defs>
+                  <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
+                    <stop stop-color="#19346f" />
+                    <stop offset="1" stop-color="#4d82f8" />
+                  </linearGradient>
+                  <linearGradient id="logo-glint" x1="0" y1="0" x2="1" y2="1">
+                    <stop stop-color="#f7ffca" />
+                    <stop offset="1" stop-color="#a0fff0" />
+                  </linearGradient>
+                </defs>
+                <rect x="1" y="1" width="22" height="22" rx="7" fill="url(#logo-bg)" />
+                <rect x="5.5" y="5.5" width="13" height="13" rx="3.6" fill="#eef9ff" />
+                <rect x="8" y="8" width="8" height="5.6" rx="1.6" fill="#2d5fe6" />
+                <circle cx="14" cy="9.8" r="0.9" fill="#fff0b0" />
+                <path d="M8 13.6c1.6-1.6 3-2 4.4-.8 1.2 1 2.2.8 3.6-.4v1.2H8Z" fill="#112a6f" />
+                <path
+                  d="M8.2 6.8h-.9a.8.8 0 0 0-.8.8v.9m8.3-1.7h.9a.8.8 0 0 1 .8.8v.9m-9.2 7.8v.9a.8.8 0 0 0 .8.8h.9m8.3-1.7v.9a.8.8 0 0 1-.8.8h-.9"
+                  fill="none"
+                  stroke="#3b7cff"
+                  stroke-linecap="round"
+                  stroke-width="1.1"
+                />
+                <circle cx="12" cy="16.2" r="0.9" fill="#2d6cff" />
+                <path
+                  d="M18.2 3.6c.3 1.1.6 1.4 1.7 1.7-1.1.3-1.4.6-1.7 1.7-.3-1.1-.6-1.4-1.7-1.7 1.1-.3 1.4-.6 1.7-1.7Z"
+                  fill="url(#logo-glint)"
+                />
+              </svg>
+            </span>
+            <h1>截图工具</h1>
+          </div>
+          <button id="open-settings" type="button" class="ui-btn ui-btn-quiet hud-nav-btn" title="设置">
+            <span class="nav-label">设置</span>
+          </button>
+        </header>
 
-      <button id="start" type="button">开始截图</button>
-      <p id="status" class="status" role="status"></p>
-
-      <section class="recent" id="recent" hidden>
-        <div class="recent-head">
-          <h2>最近截图</h2>
-          <button id="open-history" type="button">查看全部</button>
+        <!-- 主按钮：显示实际生效的快捷键；右侧下拉独立可聚焦 -->
+        <div class="snip-row">
+          <button id="start" type="button" class="ui-btn ui-btn-primary ui-btn-lg snip-main">
+            <span id="start-label" class="snip-label">开始截图</span>
+            <kbd id="start-hotkey" class="snip-kbd">Ctrl+Shift+A</kbd>
+          </button>
+          <button
+            id="snip-menu-btn"
+            type="button"
+            class="ui-btn snip-menu-btn"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="更多截图方式"
+            title="更多截图方式"
+          ></button>
+          <!-- 延迟截图菜单：本包保留现有 5 秒入口；工作包 4 在此加入 3 / 5 / 10 秒与可取消倒计时状态 -->
+          <div id="snip-menu" class="ui-menu snip-menu" role="menu" aria-label="更多截图方式" hidden>
+            <button id="snip-delay-5" type="button" class="ui-menu-item" role="menuitem">5 秒后截图</button>
+          </div>
         </div>
-        <div class="strip" id="recent-strip"></div>
-      </section>
 
-      <section class="settings">
-        <h2>设置</h2>
-        <div class="card">
-          <div class="row">
-            <span class="label">全局快捷键</span>
-            <button id="hotkey" type="button" class="value">Ctrl+Shift+A</button>
+        <div class="action-row">
+          <button id="record" type="button" class="ui-btn action-btn">录制</button>
+          <!-- TODO(WP4 / §4.B)：从剪贴板贴图按钮槽位。工作包 4 接入主进程读取剪贴板并 pinImage；
+               本包不实现剪贴板读取，先按禁用占位把布局位置留出来。 -->
+          <button id="pin-clipboard" type="button" class="ui-btn action-btn" disabled title="即将支持：从剪贴板贴图">
+            从剪贴板贴图
+          </button>
+        </div>
+
+        <p id="home-status" class="ui-feedback" role="status" aria-live="polite"></p>
+
+        <section class="recent" id="recent" aria-labelledby="recent-title">
+          <div class="recent-head">
+            <h2 id="recent-title">最近截图</h2>
+            <button id="open-history" type="button" class="ui-link">查看全部</button>
           </div>
-          <div class="row">
-            <span class="label">开机自启</span>
-            <input id="autostart" type="checkbox" class="switch" />
+          <div class="strip" id="recent-strip" hidden></div>
+          <div class="recent-foot">
+            <span id="recent-policy" class="recent-policy"></span>
+            <button id="manage-history" type="button" class="ui-link" hidden>管理历史</button>
           </div>
-          <div class="row">
-            <span class="label">保存目录</span>
-            <button id="savedir" type="button" class="value dir">…</button>
-          </div>
-          <div class="row">
-            <span class="label">默认格式</span>
-            <select id="format">
-              <option value="png">PNG</option>
-              <option value="jpg">JPG</option>
-            </select>
-          </div>
-          <div class="row">
-            <span class="label">截图历史</span>
-            <select id="history-retention" title="历史保留到哪一级；不保留/仅本次运行不会在磁盘留下任何截图">
-              <option value="off">不保留</option>
-              <option value="session">仅本次运行</option>
-              <option value="persistent">持久化到本地</option>
-            </select>
-          </div>
-          <div class="row glass-row" id="glass-transparency-row" hidden>
-            <label class="label" for="glass-transparency">玻璃透明度</label>
-            <div class="glass-control">
-              <input
-                id="glass-transparency"
-                class="glass-range"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                value="35"
-                title="透明度越高，烟熏染色越淡、背景透出越多"
-              />
-              <output id="glass-transparency-value" for="glass-transparency">35%</output>
+        </section>
+      </div>
+
+      <!-- 设置二级页（同窗口换页，隐藏后重新打开回到首页） -->
+      <div class="page page-settings" id="page-settings" hidden>
+        <header class="hud-head">
+          <button id="back-home" type="button" class="ui-btn ui-btn-quiet hud-nav-btn" title="返回首页">
+            <span class="nav-label">返回</span>
+          </button>
+          <h1>设置</h1>
+        </header>
+
+        <p id="settings-status" class="ui-feedback" role="status" aria-live="polite"></p>
+
+        <section class="group" aria-labelledby="group-hotkey">
+          <h2 id="group-hotkey" class="group-title">快捷键与启动</h2>
+          <div class="ui-card">
+            <div class="ui-row">
+              <span class="label" id="hotkey-label">全局快捷键</span>
+              <button
+                id="hotkey"
+                type="button"
+                class="ui-btn value-btn"
+                aria-labelledby="hotkey-label"
+                title="点击后按下新的组合键，Esc 取消"
+              >
+                Ctrl+Shift+A
+              </button>
+            </div>
+            <p id="hotkey-note" class="row-note" role="status" aria-live="polite" hidden></p>
+            <div class="ui-row">
+              <label class="label" for="autostart">开机自启</label>
+              <input id="autostart" type="checkbox" class="ui-switch" />
             </div>
           </div>
-        </div>
-        <p class="field-note">关闭截图历史只控制历史目录；录制导出与明确另存的文件依然保留。</p>
-      </section>
+        </section>
 
-      <p class="hint">
-        快捷键 <kbd id="hotkey-kbd">Ctrl+Shift+A</kbd> 呼出截图，
-        <span id="tray-hint">托盘左键</span>开关本面板。选区可跨屏拖动。
-      </p>
+        <section class="group" aria-labelledby="group-files">
+          <h2 id="group-files" class="group-title">文件与历史</h2>
+          <div class="ui-card">
+            <div class="ui-row">
+              <span class="label" id="savedir-label">保存目录</span>
+              <button id="savedir" type="button" class="ui-btn value-btn dir" aria-labelledby="savedir-label"></button>
+            </div>
+            <div class="ui-row">
+              <label class="label" for="format">默认格式</label>
+              <select id="format" class="ui-select">
+                <option value="png">PNG</option>
+                <option value="jpg">JPG</option>
+              </select>
+            </div>
+            <div class="ui-row">
+              <label class="label" for="history-retention">截图历史</label>
+              <select
+                id="history-retention"
+                class="ui-select"
+                title="历史保留到哪一级；不保留 / 仅本次运行不会在磁盘留下任何截图"
+              >
+                <option value="off">不保留</option>
+                <option value="session">仅本次运行</option>
+                <option value="persistent">持久化到本地</option>
+              </select>
+            </div>
+            <p id="history-usage" class="row-note static"></p>
+            <p class="row-note static">关闭截图历史只控制历史目录；录制导出与明确另存的文件依然保留。</p>
+          </div>
+        </section>
+
+        <section class="group" id="appearance-group" aria-labelledby="group-appearance">
+          <h2 id="group-appearance" class="group-title">外观</h2>
+          <div class="ui-card">
+            <div class="ui-row glass-row" id="glass-transparency-row">
+              <label class="label" for="glass-transparency">玻璃透明度</label>
+              <div class="glass-control">
+                <input
+                  id="glass-transparency"
+                  class="glass-range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="35"
+                  title="透明度越高，烟熏染色越淡、背景透出越多"
+                />
+                <output id="glass-transparency-value" for="glass-transparency">35%</output>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
     </main>
     <script type="module" src="/src/renderer.ts"></script>
   </body>
