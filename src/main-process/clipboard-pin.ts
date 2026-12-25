@@ -176,8 +176,9 @@ export async function pinClipboardImage(opts: PinClipboardOptions = {}): Promise
   }
 
   try {
-    // 包侧会自己按屏幕 70% 适配显示尺寸，但保留传入 PNG 的原分辨率给导出
-    await getSnipper().pinImage(new Uint8Array(png));
+    // 多屏时优先贴在光标所在屏的工作区（§4.B）；包侧按该屏 70% 适配显示尺寸，
+    // 但保留传入 PNG 的原分辨率给导出
+    await getSnipper().pinImage(new Uint8Array(png), { placement: 'cursor' });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     console.warn('[clipboard-pin] 贴图失败', err);
