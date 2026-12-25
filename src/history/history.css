@@ -83,3 +83,50 @@
   color: rgba(215, 218, 222, 0.55);
   font-size: 13px;
 }
+
+.status {
+  margin: 0;
+  padding: 10px 14px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #f9ab00;
+}
+
+.status:empty {
+  display: none;
+}
+
+/* 首次加载（含持久化索引恢复）期间的骨架屏 */
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+.skeleton[hidden] {
+  display: none;
+}
+
+.sk-item {
+  height: 130px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.05) 30%,
+    rgba(255, 255, 255, 0.11) 50%,
+    rgba(255, 255, 255, 0.05) 70%
+  );
+  background-size: 200% 100%;
+  animation: history-skeleton 1.2s ease-in-out infinite;
+}
+
+@keyframes history-skeleton {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}

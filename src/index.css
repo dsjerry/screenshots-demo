@@ -176,6 +176,29 @@ h1 {
   object-fit: contain;
 }
 
+/* 首次加载（等待历史初始化 Promise）时的占位骨架 */
+.recent-thumb.skeleton {
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.06) 30%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.06) 70%
+  );
+  background-size: 200% 100%;
+  animation: recent-skeleton 1.2s ease-in-out infinite;
+  cursor: default;
+  pointer-events: none;
+}
+
+@keyframes recent-skeleton {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
 .recent-thumb:hover {
   border-color: var(--accent);
 }

@@ -185,7 +185,38 @@ export interface HistoryEntryInfo {
   app?: string;
 }
 
+/** 历史快照：列表元数据 + 版本号 + 需要提示用户的异常（如索引损坏已恢复） */
+export interface HistorySnapshot {
+  /** 单调递增版本号；与 history:changed 的 version 对齐，用于丢弃陈旧请求 */
+  version: number;
+  entries: HistoryEntryInfo[];
+  /** 索引损坏已备份恢复 / 目录清理失败等需要提示的情况；正常时缺省 */
+  notice?: string;
+}
+
+/** 主进程广播的历史变更事件：只带版本与受影响 ID，图片按需另取 */
+export interface HistoryChangePayload {
+  version: number;
+  /** 本版本新增 / 删除 / 淘汰的条目 ID；顺序或整表变化时以 history.boot() 快照为准 */
+  affectedIds: number[];
+}
+
+/** 历史条目操作结果：失败要让用户看得见，取消保存不算失败 */
+export interface HistoryActionResult {
+  ok: boolean;
+  error?: string;
+  canceled?: boolean;
+  /** 另存成功后的落盘绝对路径 */
+  path?: string;
+}
+
 export type HistoryActionKind = 'copy' | 'pin' | 'save' | 'delete';
+
+/** 主进程广播给渲染端的应用级提示（如「图片已复制，历史保存失败」） */
+export interface AppNoticePayload {
+  message: string;
+  level?: 'info' | 'warn' | 'error';
+}
 
 /** OCR 识别结果（主进程推回发起识别的遮罩） */
 export interface OcrResultPayload {

@@ -10,6 +10,12 @@
     <link rel="stylesheet" href="/src/history/history.css" />
   </head>
   <body>
+    <p id="status" class="status" role="status"></p>
+    <div id="skeleton" class="skeleton" hidden>
+      <div class="sk-item"></div>
+      <div class="sk-item"></div>
+      <div class="sk-item"></div>
+    </div>
     <div id="list" class="list"></div>
     <div id="empty" class="empty" hidden>暂无历史截图 —— 复制或保存后自动收录（最近 20 张）</div>
     <script type="module" src="/src/history/history.ts"></script>

@@ -4,13 +4,26 @@ import path from 'node:path';
 import { toBlob } from 'electron-snip/utils';
 import type { SaveFormat } from '../shared/types';
 import { getSettings } from './settings';
+import { notifyAppNotice } from './notice';
+
+/** 导出动作成功后记入历史；失败单独提示用户，不吞掉 pushHistory 的结果。 */
+async function recordHistory(png: Uint8Array, sourceApp: string | undefined, actionLabel: string): Promise<void> {
+  const { pushHistory } = await import('./history');
+  const result = await pushHistory(png, sourceApp);
+  if (!result.ok) {
+    notifyAppNotice({
+      level: 'error',
+      message: `${actionLabel}，历史保存失败：${result.error ?? '未知错误'}`,
+    });
+  }
+}
 
 /** 复制图片到剪贴板，并记入截图历史（按保留策略决定是否真正落盘）。 */
 export async function copyPng(png: Uint8Array, sourceApp?: string): Promise<void> {
   if (png.byteLength === 0) throw new Error('图片数据为空');
   await clipboard.write([new ClipboardItem({ 'image/png': toBlob(png, 'image/png') })]);
-  const { pushHistory } = await import('./history');
-  pushHistory(png, sourceApp);
+  // 用户已经拿到图片，历史失败不回滚复制，但要单独提示
+  await recordHistory(png, sourceApp, '图片已复制');
 }
 
 /** 写入剪贴板文本（放大镜的复制颜色值）。 */
@@ -19,11 +32,20 @@ export async function copyText(text: string): Promise<void> {
   clipboard.writeText(text);
 }
 
+export interface SavePngOptions {
+  /**
+   * 「来自历史」来源标志：历史窗口的另存只是把原图导出到用户选择的位置，
+   * 不重复写入历史（不新增记录，原条目保留）。
+   */
+  fromHistory?: boolean;
+}
+
 export async function savePng(
   win: BrowserWindow | null,
   png: Uint8Array,
   suggestedName: string,
   sourceApp?: string,
+  options: SavePngOptions = {},
 ): Promise<string | null> {
   // 只有**可见**的置顶窗口才需要先降级（否则对话框被它盖住）；
   // 顺带也别动隐藏窗口的层级 —— 遮罩是 screen-saver，降完再恢复成
@@ -54,8 +76,9 @@ export async function savePng(
     await fs.writeFile(target, data);
     // 保存成功后把文件路径放进剪贴板，方便直接粘贴分享
     clipboard.writeText(target);
-    const { pushHistory } = await import('./history');
-    pushHistory(png, sourceApp);
+    if (!options.fromHistory) {
+      await recordHistory(png, sourceApp, '图片已保存');
+    }
     return target;
   } finally {
     if (owner && wasOnTop) owner.setAlwaysOnTop(true, 'floating');
