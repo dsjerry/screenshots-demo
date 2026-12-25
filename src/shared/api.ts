@@ -10,6 +10,7 @@ import type {
   HistoryPreviewResult,
   HistorySnapshot,
   HotkeyStatusPayload,
+  LastSelectionStatePayload,
   RecordActionPayload,
   RecordActionResult,
   RecordClickPayload,
@@ -83,6 +84,12 @@ export interface ScreenshotsApi {
     /** 应用级提示（如历史写入失败），渲染端显示在可见的 status 区 */
     notice(cb: (payload: AppNoticePayload) => void): () => void;
     startSnip(): Promise<void>;
+    /** 带上次选区开始截图（HUD 截图菜单「上次选区」）；无有效值时回退普通框选 */
+    startSnipWithLastSelection(): Promise<void>;
+    /** 当前是否存有上次选区（HUD 显示 / 聚焦时刷新截图菜单项） */
+    lastSelectionState(): Promise<LastSelectionStatePayload>;
+    /** 订阅上次选区状态变化（首次成功导出 / 布局变化清除）；返回取消订阅 */
+    onLastSelectionChanged(cb: (payload: LastSelectionStatePayload) => void): () => void;
     /** HUD「录制」：框选选区后移交录制流程（正在录制时只聚焦控制条） */
     startRecord(): Promise<void>;
     /** 延迟截图（毫秒）；HUD 下拉与托盘共用同一可取消任务 */
