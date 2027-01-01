@@ -17,6 +17,10 @@
   --surface-menu: rgba(18, 22, 30, 0.96);
   --control-bg: rgba(255, 255, 255, 0.1);
   --control-bg-hover: rgba(255, 255, 255, 0.18);
+  /* 录制主操作（停止）与边框红：比 --tone-danger 略深一档，白/深字对比更稳 */
+  --record-danger: #ff5f57;
+  --record-danger-hover: #ff7a73;
+  --record-danger-active: #ea4f47;
 }
 
 html,
@@ -47,7 +51,7 @@ body {
   justify-content: center;
   gap: 2px;
   height: 100%;
-  padding: 4px 12px;
+  padding: 4px 10px 4px 12px;
   /* 深色半透明底：alpha ≥ 0.8 才能在亮画面（纯白录制内容）上保住文字对比度 */
   background: rgba(18, 20, 24, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -119,8 +123,23 @@ body {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--tone-danger);
+  background: var(--record-danger);
+  box-shadow: 0 0 6px rgba(255, 95, 87, 0.6);
   animation: pulse 1.2s ease-in-out infinite;
+}
+
+/* 暂停：静态警告色圆点（不再呼吸，提示画面已冻结） */
+.status.is-paused .phase-label::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone-warning);
+}
+
+.status.is-paused .phase-label {
+  color: var(--tone-warning);
 }
 
 @keyframes pulse {
@@ -177,82 +196,101 @@ body {
   gap: 6px;
 }
 
-.actions button,
-.result-actions button,
-.result-actions select {
+/* 图标按钮（暂停 / 标注 / 停止 / 更多）：32×32 点击区、圆形、状态反馈齐全 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   box-sizing: border-box;
-  height: 28px;
-  padding: 0 10px;
+  width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   background: var(--control-bg);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 18px;
   cursor: pointer;
-  white-space: nowrap;
   -webkit-app-region: no-drag;
   app-region: no-drag;
   transition:
     background var(--motion-hover) ease,
-    color var(--motion-hover) ease;
+    border-color var(--motion-hover) ease,
+    color var(--motion-hover) ease,
+    transform 90ms ease;
 }
 
-.actions button:hover:not(:disabled),
-.result-actions button:hover:not(:disabled) {
+.icon-btn .ui-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.icon-btn:hover:not(:disabled) {
   background: var(--control-bg-hover);
-  color: var(--text-primary);
+  border-color: var(--border-subtle);
 }
 
-.actions button:disabled,
-.result-actions button:disabled,
-.result-actions select:disabled {
-  opacity: 0.45;
+.icon-btn:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.26);
+  transform: scale(0.94);
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
   cursor: default;
 }
 
-.actions button.is-on {
+/* 标注激活态：主操作蓝高亮 */
+.icon-btn.is-on {
   background: var(--action-primary);
   border-color: var(--focus-ring);
   color: var(--action-primary-text);
 }
 
-.actions button.primary,
-.result-actions button.primary,
-.confirm-actions button.primary {
-  background: var(--action-primary);
-  color: var(--action-primary-text);
-  font-weight: 600;
-}
-
-.actions button.primary:hover:not(:disabled),
-.result-actions button.primary:hover:not(:disabled),
-.confirm-actions button.primary:hover:not(:disabled) {
+.icon-btn.is-on:hover:not(:disabled) {
   background: var(--action-primary-hover);
+  border-color: var(--focus-ring);
 }
 
-.actions button.danger:hover,
-.result-actions button.danger:hover,
-.confirm-actions button.danger:hover {
-  background: rgba(255, 130, 124, 0.22);
-  color: var(--tone-danger);
+.icon-btn.is-on:active:not(:disabled) {
+  background: var(--action-primary-active);
 }
 
-/* 更多按钮：图标点击区 28×28 */
-.actions button.more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--icon-hit);
-  width: var(--icon-hit);
-  padding: 0;
-  color: var(--text-secondary);
+/* 暂停态：警告色描边 + 图标换成继续（play） */
+.icon-btn-pause.is-paused {
+  background: rgba(255, 208, 120, 0.18);
+  border-color: rgba(255, 208, 120, 0.55);
+  color: var(--tone-warning);
 }
 
-.actions button.more:hover,
-.actions button.more[aria-expanded='true'] {
-  color: var(--text-primary);
+.icon-btn-pause.is-paused:hover:not(:disabled) {
+  background: rgba(255, 208, 120, 0.28);
+  border-color: rgba(255, 208, 120, 0.7);
+}
+
+/* 停止：最醒目的红色主操作，实心方形图标（svg 填充 currentColor） */
+.icon-btn-stop {
+  background: var(--record-danger);
+  border-color: transparent;
+  color: #1b0f0f;
+}
+
+.icon-btn-stop .ui-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.icon-btn-stop .ui-icon svg {
+  fill: currentColor;
+}
+
+.icon-btn-stop:hover:not(:disabled) {
+  background: var(--record-danger-hover);
+  border-color: transparent;
+}
+
+.icon-btn-stop:active:not(:disabled) {
+  background: var(--record-danger-active);
 }
 
 /* 更多菜单：浮在控制条内（窗口高度只有 96px，不向下展开） */
@@ -262,7 +300,7 @@ body {
   top: 50%;
   transform: translateY(-50%);
   z-index: 30;
-  min-width: 132px;
+  min-width: 136px;
   padding: var(--space-1);
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -270,20 +308,34 @@ body {
 
 .bar-menu .ui-menu-item {
   min-height: var(--icon-hit);
+  gap: 6px;
   font-size: 13px;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 
+.menu-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.menu-item-icon .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* ---------------- 停止后的导出面板 ----------------
-   录制结束后控制条原地切换成这个面板（录像已冻结在内存里）。 */
+   录制结束后控制条原地切换成这个面板（录像已冻结在内存里）。
+   主进程进入导出页时把窗口加高到 RECORD_BAR_RESULT_H（232 DIP），
+   内容顺序：标题 / 保留时段 / 结果信息 / 格式 / 操作行，全部放得下不裁。 */
 .result {
   position: absolute;
   inset: 8px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
   padding: 8px 12px;
   background: rgba(18, 20, 24, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -303,7 +355,7 @@ body {
   min-width: 0;
 }
 
-#result-title {
+.result-title {
   flex: none;
   font-size: 16px;
   line-height: 22px;
@@ -311,10 +363,13 @@ body {
   color: var(--text-primary);
 }
 
-#result-info {
+.result-info {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
   line-height: 18px;
   color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -329,6 +384,7 @@ body {
 }
 
 #result-retained {
+  flex: 1;
   min-width: 0;
   font-size: 12px;
   line-height: 18px;
@@ -340,13 +396,16 @@ body {
 
 #reveal {
   flex: none;
-  margin-left: auto;
-  height: 22px;
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--control-bg);
-  color: var(--text-primary);
+  color: var(--link);
   font-family: var(--font-ui);
   font-size: 12px;
   line-height: 18px;
@@ -354,22 +413,39 @@ body {
   white-space: nowrap;
   -webkit-app-region: no-drag;
   app-region: no-drag;
+  transition:
+    background var(--motion-hover) ease,
+    color var(--motion-hover) ease,
+    border-color var(--motion-hover) ease;
 }
 
 #reveal:hover {
   background: var(--control-bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
-/* 导出进度 / 结果 / 错误（可见的结果区） */
+.reveal-icon {
+  display: inline-flex;
+}
+
+.reveal-icon .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 导出进度 / 结果 / 错误（可见的结果区；错误文案最多 3 行，悬停 title 看全文） */
 .result-msg {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   min-height: 32px;
+  max-height: 48px;
   font-size: 12px;
   line-height: 16px;
   color: var(--text-secondary);
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .result[data-tone='ok'] .result-msg {
@@ -384,72 +460,89 @@ body {
   color: var(--tone-danger);
 }
 
-.result-note {
+/* 格式选择：自定义分段控件（替代原生 select，可键盘操作） */
+.format-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.format-label {
+  flex: none;
   font-size: 12px;
-  line-height: 16px;
+  line-height: 18px;
   color: var(--text-secondary);
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.06);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.segmented-item {
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transition:
+    background var(--motion-hover) ease,
+    color var(--motion-hover) ease;
+}
+
+.segmented-item:hover:not(:disabled):not(.is-on) {
+  background: var(--control-bg);
+  color: var(--text-primary);
+}
+
+.segmented-item.is-on {
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  font-weight: 600;
+}
+
+.segmented-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .result-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-
-.result-actions select {
-  /* 下拉要和按钮一样高，否则整行不在一条基线上 */
-  height: 28px;
-  padding: 0 4px;
-  color-scheme: dark;
-  background: var(--control-bg);
-}
-
-/* ---------------- 「继续 / 放弃录制」确认弹层 ---------------- */
-.confirm {
-  position: absolute;
-  inset: 8px;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
-  padding: 6px 12px;
-  background: rgba(18, 20, 24, 0.96);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-card);
-  color: var(--text-primary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-
-.confirm-title {
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.confirm-desc {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.confirm-actions {
-  display: flex;
   justify-content: flex-end;
   gap: 6px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
+.result-actions button,
 .confirm-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   box-sizing: border-box;
-  height: 28px;
+  height: var(--control-height);
   padding: 0 12px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--control-bg);
   color: var(--text-primary);
@@ -460,10 +553,140 @@ body {
   white-space: nowrap;
   -webkit-app-region: no-drag;
   app-region: no-drag;
+  transition:
+    background var(--motion-hover) ease,
+    border-color var(--motion-hover) ease,
+    color var(--motion-hover) ease;
 }
 
-.confirm-actions button:hover {
+.result-actions button:hover:not(:disabled),
+.confirm-actions button:hover:not(:disabled) {
   background: var(--control-bg-hover);
+  border-color: var(--border-strong);
+}
+
+.result-actions button:active:not(:disabled),
+.confirm-actions button:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.result-actions button:disabled,
+.confirm-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.result-actions button.primary,
+.confirm-actions button.primary {
+  border-color: transparent;
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  font-weight: 600;
+}
+
+.result-actions button.primary:hover:not(:disabled),
+.confirm-actions button.primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: transparent;
+}
+
+.result-actions button.primary:active:not(:disabled),
+.confirm-actions button.primary:active:not(:disabled) {
+  background: var(--action-primary-active);
+}
+
+/* 结果页关闭：红色描边（还要经过确认弹层，不做实心主操作） */
+.result-actions button.danger {
+  border-color: rgba(255, 130, 124, 0.4);
+  background: rgba(255, 130, 124, 0.12);
+  color: var(--tone-danger);
+}
+
+.result-actions button.danger:hover:not(:disabled) {
+  border-color: rgba(255, 130, 124, 0.6);
+  background: rgba(255, 130, 124, 0.22);
+  color: var(--tone-danger);
+}
+
+/* 确认弹层里的「放弃录制」是真丢弃：实心红 */
+.confirm-actions button.danger {
+  border-color: transparent;
+  background: var(--tone-danger);
+  color: #1b0f0f;
+  font-weight: 600;
+}
+
+.confirm-actions button.danger:hover:not(:disabled) {
+  border-color: transparent;
+  background: #ff9b95;
+}
+
+/* ---------------- 「继续 / 放弃录制」确认弹层 ----------------
+   窗口只有 96 DIP 高：inset 收到 6px、行高收紧，标题 + 说明 + 按钮全放得下 */
+.confirm {
+  position: absolute;
+  inset: 6px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 12px;
+  background: rgba(18, 20, 24, 0.96);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  color: var(--text-primary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.confirm-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--tone-warning);
+}
+
+.confirm-icon .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.confirm-title {
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.confirm-desc {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.confirm-actions button {
+  height: 28px;
 }
 
 /* ---------------- 录制期间的工具条 ----------------
@@ -478,7 +701,7 @@ body {
   max-width: calc(100vw - 16px);
 }
 
-/* 录制区域的标注层：整窗透明、只画标注，指针事件穿透（不吃用户的点击） */
+/* 录制区域的标注层：整窗透明、只画标注与录制边框，指针事件穿透（不吃用户的点击） */
 #ink {
   position: fixed;
   inset: 0;
@@ -497,11 +720,15 @@ body {
     animation: none;
   }
 
-  .actions button,
+  .icon-btn,
+  .segmented-item,
   .result-actions button,
-  .result-actions select,
   .confirm-actions button,
   #reveal {
     transition: none;
+  }
+
+  .icon-btn:active:not(:disabled) {
+    transform: none;
   }
 }

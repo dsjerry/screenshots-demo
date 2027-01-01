@@ -15,6 +15,13 @@ import {
   RECORD_FPS,
 } from '../shared/record-budget';
 import { frameBoxFor, frameSizeFor } from '../shared/selection';
+import {
+  barBoundsFor,
+  RECORD_BAR_H,
+  RECORD_BAR_RESULT_H,
+  RECORD_BAR_W,
+  resizedBarBounds,
+} from '../shared/record-bar-layout';
 import type {
   DisplayShot,
   Point,
@@ -55,11 +62,6 @@ import type {
 
 /** 目标帧率；抓屏本身受 desktopCapturer 限制，实测 10fps 是稳定档 */
 const FPS = RECORD_FPS;
-/** 控制条尺寸（DIP）—— 比可视区大 8px，给圆角与投影留呼吸空间（见 record.css） */
-const BAR_W = 440;
-const BAR_H = 96;
-/** 结果页（停止后）抬高窗口：保留时段 + 提示消息 + 操作行 + 历史说明 */
-const BAR_RESULT_H = 168;
 /** 工具条窗口尺寸（DIP）：紧凑两行工具条最宽约 382×74（箭头样式行），留 8px 内边距与向下弹出的名称提示 */
 const TOOLBAR_W = 400;
 const TOOLBAR_H = 120;
@@ -162,8 +164,8 @@ export function startRecording(opts: RecordSessionOptions): boolean {
   if (!d) return false;
 
   const bar = new BrowserWindow({
-    width: BAR_W,
-    height: BAR_H,
+    width: RECORD_BAR_W,
+    height: RECORD_BAR_H,
     frame: false,
     show: false,
     resizable: false,
@@ -191,7 +193,7 @@ export function startRecording(opts: RecordSessionOptions): boolean {
   bar.setContentProtection(true);
   forwardRendererLogs(bar, 'record');
 
-  const barRect = barBoundsFor(opts.region, d.bounds, BAR_H);
+  const barRect = barBoundsFor(opts.region, d.bounds, RECORD_BAR_H);
   bar.setBounds(barRect);
 
   // 预算按**实际像素**算（不是按 DIP）：retina 屏的帧字节数翻四倍
@@ -373,12 +375,12 @@ function stopSession(s: RecorderState, reason: RecordStopReason): void {
   }
 }
 
-/** 进入导出页时抬高控制条窗口，并在原屏幕内重新摆放 */
+/** 进入导出页时抬高控制条窗口：优先保持顶边 / 贴底向上长，夹回所在屏内 */
 function resizeBarForResult(s: RecorderState): void {
   if (s.bar.isDestroyed()) return;
   const d = screen.getAllDisplays().find((x) => x.id === s.displayId);
   if (!d) return;
-  const bounds = barBoundsFor(s.region, d.bounds, BAR_RESULT_H);
+  const bounds = resizedBarBounds(s.barRect, s.region, d.bounds, RECORD_BAR_RESULT_H);
   s.barRect = bounds;
   s.bar.setBounds(bounds);
 }
@@ -432,25 +434,6 @@ export function cropShot(shot: DisplayShot, region: Rect): { pixels: Uint8Array;
     out.set(shot.pixels.subarray(srcStart, srcStart + w * 4), row * w * 4);
   }
   return { pixels: out, width: w, height: h };
-}
-
-/**
- * 控制条位置：优先贴选区下方，放不下翻到上方，再不行贴屏底。
- * 水平方向以选区中心对齐，并夹回屏内 8px 内边距。
- */
-function barBoundsFor(region: Rect, display: Rect, height: number = BAR_H): Electron.Rectangle {
-  const x = Math.min(
-    Math.max(display.x + 8, Math.round(region.x + region.width / 2 - BAR_W / 2)),
-    display.x + display.width - BAR_W - 8,
-  );
-  let y = Math.round(region.y + region.height + 12);
-  if (y + height > display.y + display.height) {
-    y = Math.round(region.y - height - 12);
-  }
-  if (y < display.y) {
-    y = display.y + display.height - height - 8;
-  }
-  return { x, y, width: BAR_W, height };
 }
 
 /**
