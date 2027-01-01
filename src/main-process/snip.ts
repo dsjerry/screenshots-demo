@@ -274,6 +274,8 @@ export function startRecordFlow(): void {
     // 录制只支持单屏：跨屏时包侧在确认前高亮实际可录范围并拦下确认，
     // onPick 拿到的始终是单屏内的区域，直接移交录制
     singleDisplay: true,
+    // 遮罩确认条的主按钮文案：pick 模式没有工具条，需给用户一个可点的「开始录制」
+    confirmLabel: '开始录制',
     onPick({ shot, region, sourceApp }) {
       const ok = startRecording({
         shot,
