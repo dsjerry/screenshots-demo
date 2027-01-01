@@ -75,6 +75,91 @@ function fmt(ms: number): string {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
+/** 录制边框配色：与 ui.css 的 --tone-danger / --tone-warning 一致（画布读不到 CSS 变量，直接写常量） */
+const BORDER_COLOR = '#ff5f57';
+const BORDER_PAUSED_COLOR = '#ffd078';
+const BORDER_FONT = '600 12px -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif';
+
+/**
+ * 在标注层画布上画录制区域边框（贴着选区四边，全部画在画布内，不被窗口边缘裁）。
+ *
+ * 为什么画在标注层而不是控制条：选区确认后遮罩收起，#ink 是与录制区同形、
+ * 内容保护的唯一覆盖层 —— 它永不会进导出帧（帧来自主进程抓屏）。边框在
+ * `editor.renderInto()` 之后绘制，因此压在标注之上，不影响标注输入与显示。
+ * 录制中只有红色细框 + 四角角标（「正在录制」由控制条红点承担，不遮画面）；
+ * 暂停换虚线警告色 + 左上角「已暂停」；导出页（stopped）不画。
+ */
+function drawRecordBorder(ctx: CanvasRenderingContext2D, width: number, height: number, phase: RecordPhase): void {
+  if (phase === 'stopped') return;
+  if (width < 4 || height < 4) return;
+  const paused = phase === 'paused';
+  const color = paused ? BORDER_PAUSED_COLOR : BORDER_COLOR;
+  const glow = paused ? 'rgba(255, 208, 120, 0.5)' : 'rgba(255, 95, 87, 0.55)';
+  // 描边中心内缩 2px、线宽 2px：覆盖 1–3px，贴着选区四边又不会被窗口边缘裁
+  const inset = 2;
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineJoin = 'miter';
+
+  // 轻微外发光 + 2px 内描边（暂停时改虚线）
+  ctx.save();
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = 8;
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'butt';
+  if (paused) ctx.setLineDash([10, 7]);
+  ctx.strokeRect(inset, inset, width - inset * 2, height - inset * 2);
+  ctx.restore();
+
+  // 四角 L 形角标（略粗，压在描边上）；小选区时缩短，避免两条边在中间叠在一起
+  const c = 3;
+  const corner = Math.max(
+    4,
+    Math.min(Math.min(Math.max(Math.min(width, height) * 0.12, 12), 24), Math.min(width, height) / 2 - c - 2),
+  );
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  // 左上
+  ctx.moveTo(c, c + corner);
+  ctx.lineTo(c, c);
+  ctx.lineTo(c + corner, c);
+  // 右上
+  ctx.moveTo(width - c - corner, c);
+  ctx.lineTo(width - c, c);
+  ctx.lineTo(width - c, c + corner);
+  // 右下
+  ctx.moveTo(width - c, height - c - corner);
+  ctx.lineTo(width - c, height - c);
+  ctx.lineTo(width - c - corner, height - c);
+  // 左下
+  ctx.moveTo(c + corner, height - c);
+  ctx.lineTo(c, height - c);
+  ctx.lineTo(c, height - c - corner);
+  ctx.stroke();
+
+  if (paused) {
+    const label = '已暂停';
+    ctx.font = BORDER_FONT;
+    const padX = 8;
+    const boxW = ctx.measureText(label).width + padX * 2;
+    const boxH = 22;
+    const bx = 10;
+    const by = 10;
+    ctx.fillStyle = 'rgba(18, 20, 24, 0.86)';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, boxW, boxH, 6);
+    else ctx.rect(bx, by, boxW, boxH);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + padX, by + boxH / 2 + 0.5);
+  }
+  ctx.restore();
+}
+
 // ============================================================== 标注层窗口
 
 /**
@@ -97,6 +182,8 @@ function startInkLayer(): void {
   let editor: Editor | null = null;
   let drawing = false;
   let lastPoint: Point = { x: 0, y: 0 };
+  /** 上一次绘制边框时的阶段：尺寸不变时 syncCanvas 不重绘，阶段变化必须自己触发 */
+  let paintedPhase: RecordPhase | null = null;
 
   const paint = (): void => {
     if (!ctx) return;
@@ -105,6 +192,14 @@ function startInkLayer(): void {
     const dpr = window.devicePixelRatio || 1;
     ctx.scale(dpr, dpr);
     editor?.renderInto(ctx);
+    // 标注画完再画边框（边框在标注之上）；画布 CSS 尺寸 ≡ 录制区域 DIP
+    if (status) {
+      // 编辑器可能改过变换 / 虚线状态：重设后再画，边框永远贴着选区四边
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      drawRecordBorder(ctx, canvas.width / dpr, canvas.height / dpr, phase);
+    }
+    paintedPhase = status ? phase : null;
   };
 
   const syncCanvas = (): void => {
@@ -126,6 +221,8 @@ function startInkLayer(): void {
     status = payload;
     phase = payload.phase;
     syncCanvas();
+    // 尺寸没变时 syncCanvas 不会重绘：阶段变化（暂停 / 继续 / 停止）刷新边框
+    if (paintedPhase !== phase) paint();
   });
 
   const pointerEvent = (point: Point, buttons: number): PointerEvent =>
@@ -259,7 +356,9 @@ function startBar(): void {
   const moreBtn = document.getElementById('more') as HTMLButtonElement;
   const barMenu = document.getElementById('bar-menu') as HTMLDivElement;
   const cancelBtn = document.getElementById('cancel') as HTMLButtonElement;
-  mountIcon(moreBtn, 'moreHorizontal');
+  const cancelIconEl = document.getElementById('cancel-icon') as HTMLSpanElement;
+  mountIcon(moreBtn, 'ellipsis');
+  mountIcon(cancelIconEl, 'trash2');
 
   const resultEl = document.getElementById('result') as HTMLDivElement;
   const resultTitleEl = document.getElementById('result-title') as HTMLSpanElement;
@@ -267,7 +366,10 @@ function startBar(): void {
   const resultRetainedEl = document.getElementById('result-retained') as HTMLSpanElement;
   const resultMsgEl = document.getElementById('result-msg') as HTMLDivElement;
   const revealBtn = document.getElementById('reveal') as HTMLButtonElement;
-  const formatSelect = document.getElementById('format') as HTMLSelectElement;
+  const revealIconEl = document.getElementById('reveal-icon') as HTMLSpanElement;
+  mountIcon(revealIconEl, 'folderOpen');
+  const formatGroup = document.getElementById('format') as HTMLDivElement;
+  const formatButtons = Array.from(formatGroup.querySelectorAll<HTMLButtonElement>('.segmented-item'));
   const copyBtn = document.getElementById('copy') as HTMLButtonElement;
   const saveBtn = document.getElementById('save') as HTMLButtonElement;
   const closeBtn = document.getElementById('close') as HTMLButtonElement;
@@ -275,8 +377,16 @@ function startBar(): void {
   const confirmEl = document.getElementById('confirm') as HTMLDivElement;
   const confirmTitleEl = document.getElementById('confirm-title') as HTMLDivElement;
   const confirmDescEl = document.getElementById('confirm-desc') as HTMLDivElement;
+  const confirmIconEl = document.getElementById('confirm-icon') as HTMLSpanElement;
+  mountIcon(confirmIconEl, 'alertTriangle');
   const confirmContinueBtn = document.getElementById('confirm-continue') as HTMLButtonElement;
   const confirmDiscardBtn = document.getElementById('confirm-discard') as HTMLButtonElement;
+
+  // 图标按钮：静态图标先挂上，暂停 / 继续的图标随阶段在 renderStatus 里切换
+  let pauseIcon: 'pause' | 'play' = 'pause';
+  mountIcon(pauseBtn, 'pause');
+  mountIcon(zoomBtn, 'pencil');
+  mountIcon(stopBtn, 'square');
 
   // ---------------------------------------------------------------- 状态
 
@@ -290,6 +400,10 @@ function startBar(): void {
   let lastPath: string | null = null;
   /** 确认弹层是否打开 */
   let confirming = false;
+  /** 打开确认弹层前的焦点：返回时归还给原控件 */
+  let confirmReturnFocus: HTMLElement | null = null;
+  /** 当前输出格式（自定义分段控件替代了原生 select） */
+  let format: RecordFormat = 'gif';
 
   const FORMAT_LABEL: Record<RecordFormat, string> = {
     gif: 'GIF 动图',
@@ -297,7 +411,7 @@ function startBar(): void {
     'png-sequence': 'PNG 序列',
   };
 
-  const currentFormat = (): RecordFormat => formatSelect.value as RecordFormat;
+  const currentFormat = (): RecordFormat => format;
 
   const setTone = (tone: 'info' | 'ok' | 'warn' | 'error'): void => {
     resultEl.dataset.tone = tone;
@@ -309,7 +423,13 @@ function startBar(): void {
   };
 
   const syncFormatUi = (): void => {
-    const format = currentFormat();
+    // 分段控件：选中项高亮 + 漫游 tabindex（键盘 Tab 只停一次，方向键在组内切）
+    for (const btn of formatButtons) {
+      const active = btn.dataset.format === format;
+      btn.classList.toggle('is-on', active);
+      btn.setAttribute('aria-checked', String(active));
+      btn.tabIndex = active ? 0 : -1;
+    }
     const sequence = format === 'png-sequence';
     copyBtn.textContent = sequence ? '保存序列并复制目录' : '复制并另存';
     copyBtn.title = sequence
@@ -330,7 +450,8 @@ function startBar(): void {
   const renderStatus = (): void => {
     timeEl.textContent = fmt(elapsed);
     statusEl.classList.toggle('is-recording', phase === 'recording');
-    // 第一行：状态 + 计时；第二行：尺寸 + 息（窄空间优先省略尺寸，见 record.css 容器查询）
+    statusEl.classList.toggle('is-paused', phase === 'paused');
+    // 第一行：状态红点 + 计时；第二行：尺寸 + 帧数 / 提示（窄空间优先省略尺寸，见 record.css 容器查询）
     phaseLabelEl.textContent = phase === 'recording' ? '录制中' : phase === 'paused' ? '已暂停' : '已停止';
     dimsEl.textContent = status && status.width > 0 ? `${status.width} × ${status.height}` : '';
     if (phase === 'paused') {
@@ -350,19 +471,31 @@ function startBar(): void {
     const notice = phase === 'stopped' ? '' : capacityNotice(status);
     noticeEl.textContent = notice;
     noticeEl.hidden = notice.length === 0;
-    pauseBtn.textContent = phase === 'paused' ? '继续' : '暂停';
-    pauseBtn.classList.toggle('is-on', phase === 'paused');
-    pauseBtn.disabled = phase === 'stopped';
-    stopBtn.disabled = phase === 'stopped';
+    // 图标按钮状态：暂停 / 继续图标与 title 随阶段切换，停止后全部禁用
+    const paused = phase === 'paused';
+    const stopped = phase === 'stopped';
+    const nextIcon: 'pause' | 'play' = paused ? 'play' : 'pause';
+    if (pauseIcon !== nextIcon) {
+      pauseIcon = nextIcon;
+      mountIcon(pauseBtn, nextIcon);
+    }
+    const pauseLabel = paused ? '继续录制' : '暂停录制';
+    pauseBtn.classList.toggle('is-paused', paused);
+    pauseBtn.title = `${pauseLabel}（Ctrl+Shift+P）`;
+    pauseBtn.setAttribute('aria-label', pauseLabel);
+    pauseBtn.disabled = stopped;
+    zoomBtn.disabled = stopped;
+    stopBtn.disabled = stopped;
+    moreBtn.disabled = stopped;
   };
 
   window.api.recorder.status((payload) => {
     status = payload;
     phase = payload.phase;
     elapsed = payload.elapsed;
-    // 首次收到状态时把下拉同步成主进程记的格式（默认 GIF）
-    if (!resultRendered && payload.format && formatSelect.value !== payload.format) {
-      formatSelect.value = payload.format;
+    // 首次收到状态时把分段控件同步成主进程记的格式（默认 GIF）
+    if (!resultRendered && payload.format && format !== payload.format) {
+      format = payload.format;
       syncFormatUi();
     }
     renderStatus();
@@ -398,23 +531,35 @@ function startBar(): void {
   const openConfirm = (): void => {
     if (confirming) return;
     confirming = true;
+    confirmReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const stopped = phase === 'stopped';
     confirmTitleEl.textContent = stopped ? '放弃这段录制？' : '放弃正在进行的录制？';
     confirmDescEl.textContent = stopped
       ? '未导出的内容将丢失；也可以返回导出页再保存或复制。'
       : `已录制 ${fmt(elapsed)}，放弃后不会保留任何内容。`;
     confirmContinueBtn.textContent = stopped ? '返回导出' : '继续录制';
+    // 弹层盖住了控制条与导出页：置 inert，Tab 不会跑到后面的按钮上
+    barEl.inert = true;
+    resultEl.inert = true;
     confirmEl.hidden = false;
+    confirmContinueBtn.focus();
   };
 
-  const closeConfirm = (): void => {
+  const closeConfirm = (restoreFocus = true): void => {
+    if (!confirming) return;
     confirming = false;
     confirmEl.hidden = true;
+    barEl.inert = false;
+    resultEl.inert = false;
+    const back = confirmReturnFocus;
+    confirmReturnFocus = null;
+    if (restoreFocus && back && back.isConnected && !(back instanceof HTMLButtonElement && back.disabled)) back.focus();
   };
 
-  confirmContinueBtn.addEventListener('click', closeConfirm);
+  confirmContinueBtn.addEventListener('click', () => closeConfirm());
   confirmDiscardBtn.addEventListener('click', () => {
-    closeConfirm();
+    // 放弃后续窗口就销毁了，不必把焦点还回去
+    closeConfirm(false);
     void act({ kind: 'cancel' });
   });
   closeBtn.addEventListener('click', () => openConfirm());
@@ -499,6 +644,7 @@ function startBar(): void {
   const setInking = async (next: boolean): Promise<void> => {
     inking = next;
     zoomBtn.classList.toggle('is-on', inking);
+    zoomBtn.setAttribute('aria-pressed', String(inking));
     await window.api.recorder.ink(next);
   };
 
@@ -506,6 +652,7 @@ function startBar(): void {
   window.api.recorder.inkActive(({ active }) => {
     inking = active;
     zoomBtn.classList.toggle('is-on', active);
+    zoomBtn.setAttribute('aria-pressed', String(active));
   });
 
   zoomBtn.addEventListener('click', () => void setInking(!inking));
@@ -520,11 +667,14 @@ function startBar(): void {
     resultRendered = true;
     const frames = queue.length;
     const span = retainedSpan(queue);
+    const dims = status && status.width > 0 ? `${status.width} × ${status.height}` : '';
     resultTitleEl.textContent = '录制完成';
-    resultInfoEl.textContent = `${status?.width ?? 0}×${status?.height ?? 0}`;
+    // 标题行：时长 · 帧数 · 尺寸；保留时段与停止原因在下一行
+    resultInfoEl.textContent = [fmt(elapsed), `${frames} 帧`, dims].filter(Boolean).join(' · ');
+    resultInfoEl.title = `时长 ${fmt(elapsed)}，共 ${frames} 帧${dims ? `，${dims} 像素` : ''}`;
     const reason = stopReasonLabel(status?.stopReason);
-    resultRetainedEl.textContent = `保留 ${fmt(span.startMs)}–${fmt(span.endMs)} · ${frames} 帧 · ${reason}`;
-    resultRetainedEl.title = `实际保留 ${span.startMs}–${span.endMs} 毫秒，共 ${frames} 帧，停止原因：${reason}`;
+    resultRetainedEl.textContent = `保留 ${fmt(span.startMs)}–${fmt(span.endMs)} · ${reason}`;
+    resultRetainedEl.title = `实际保留 ${span.startMs}–${span.endMs} 毫秒，停止原因：${reason}`;
     syncFormatUi();
     setReveal(null);
     if (frames === 0) {
@@ -532,6 +682,7 @@ function startBar(): void {
       resultMsgEl.textContent = '没有采集到任何帧，无法导出。';
       copyBtn.disabled = true;
       saveBtn.disabled = true;
+      closeBtn.focus({ preventScroll: true });
       return;
     }
     if (status?.stopReason && status.stopReason !== 'user') {
@@ -541,6 +692,8 @@ function startBar(): void {
       setTone('info');
       resultMsgEl.textContent = '选择格式后复制或保存。';
     }
+    // 导出页弹出后把焦点放到主操作上，键盘直接可用
+    copyBtn.focus({ preventScroll: true });
   };
 
   /**
@@ -695,7 +848,8 @@ function startBar(): void {
   };
 
   const setExportBusy = (busy: boolean): void => {
-    formatSelect.disabled = busy;
+    // 编码中锁定格式切换（分段按钮禁用，selectFormat 里再兜一层）
+    for (const btn of formatButtons) btn.disabled = busy;
     copyBtn.disabled = busy || queue.length === 0;
     saveBtn.disabled = busy || queue.length === 0;
   };
@@ -785,18 +939,46 @@ function startBar(): void {
     });
   });
 
-  formatSelect.addEventListener('change', () => {
-    // 编码中禁止切换格式（下拉也已禁用，这里再兜一层）
-    if (exporting) {
-      formatSelect.value = status?.format ?? 'gif';
-      return;
+  /** 切换输出格式（点击或方向键）；编码中禁止切换，焦点跟随选中项 */
+  const selectFormat = (next: RecordFormat, focusButton = false): void => {
+    if (exporting) return;
+    if (next !== format) {
+      format = next;
+      syncFormatUi();
+      setTone('info');
+      resultMsgEl.textContent = `已选择 ${FORMAT_LABEL[format]}，点击复制或保存开始导出。`;
+      resultMsgEl.title = '';
+      void window.api.recorder.format({ format });
     }
-    const format = currentFormat();
-    syncFormatUi();
-    setTone('info');
-    resultMsgEl.textContent = `已选择 ${FORMAT_LABEL[format]}，点击复制或保存开始导出。`;
-    resultMsgEl.title = '';
-    void window.api.recorder.format({ format });
+    if (focusButton) formatButtons.find((btn) => btn.dataset.format === format)?.focus();
+  };
+
+  for (const btn of formatButtons) {
+    btn.addEventListener('click', () => selectFormat(btn.dataset.format as RecordFormat));
+  }
+
+  // 分段控件键盘：方向键在格式间循环，Home / End 跳首尾（Enter / Space 走按钮默认 click）
+  formatGroup.addEventListener('keydown', (event) => {
+    const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    if (exporting) return;
+    const current = Math.max(
+      0,
+      formatButtons.findIndex((btn) => btn.dataset.format === format),
+    );
+    let nextIndex = current;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (current + 1) % formatButtons.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (current - 1 + formatButtons.length) % formatButtons.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = formatButtons.length - 1;
+    }
+    const next = formatButtons[nextIndex]?.dataset.format as RecordFormat | undefined;
+    if (next) selectFormat(next, true);
   });
 
   syncFormatUi();
