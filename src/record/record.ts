@@ -398,6 +398,12 @@ function startBar(): void {
   let resultRendered = false;
   /** 最近一次成功落盘的路径（「打开所在文件夹」用） */
   let lastPath: string | null = null;
+  /**
+   * 是否成功导出过至少一次（任意格式、任意方式，含「已复制，另存失败」——复制已成功）。
+   * 成功一次后关闭出口不再弹「放弃这段录制？」确认：内容已经交付给用户了；
+   * 之后换格式再导出失败也不影响这个标记（已经成功导出过一次）。
+   */
+  let exportedOk = false;
   /** 确认弹层是否打开 */
   let confirming = false;
   /** 打开确认弹层前的焦点：返回时归还给原控件 */
@@ -562,7 +568,21 @@ function startBar(): void {
     closeConfirm(false);
     void act({ kind: 'cancel' });
   });
-  closeBtn.addEventListener('click', () => openConfirm());
+  /**
+   * 关闭出口（导出页「关闭」/ Esc / 系统关闭请求）的统一处理：
+   * 成功导出过就直接结束录制（无内容可丢），否则弹确认。
+   */
+  const requestClose = (): void => {
+    if (exportedOk) {
+      // 直接取消会话即可，窗口销毁后不必归还焦点
+      closeConfirm(false);
+      void act({ kind: 'cancel' });
+      return;
+    }
+    openConfirm();
+  };
+
+  closeBtn.addEventListener('click', () => requestClose());
 
   // ---------------------------------------------------------- 更多菜单
   // 「放弃录制」收在这里，避免与停止并排误触；菜单浮在控制条内（窗口只有 96px 高）
@@ -600,7 +620,7 @@ function startBar(): void {
   // 系统关闭请求（Alt+F4 等）：主进程拦下后转到这里，同样先确认
   window.api.recorder.closeRequest(() => {
     closeBarMenu();
-    openConfirm();
+    requestClose();
   });
 
   window.addEventListener('keydown', (event) => {
@@ -623,8 +643,8 @@ function startBar(): void {
         void setInking(false);
         return;
       }
-      // 其余情况一律先弹「继续 / 放弃录制」确认，不直接取消
-      openConfirm();
+      // 其余情况：成功导出过就直接结束录制，没成功导出过先弹「继续 / 放弃录制」确认
+      requestClose();
       return;
     }
     if (confirming) return;
@@ -864,6 +884,9 @@ function startBar(): void {
       return;
     }
     if (!res.ok) throw new Error(res.error ?? '导出失败');
+    // 走到这里说明导出成功（含「已复制，另存失败」——复制已成功）：
+    // 内容已交付给用户，之后的关闭不再弹「放弃这段录制？」确认
+    exportedOk = true;
     const path = res.path ? truncateMiddle(res.path, 46) : '';
     resultMsgEl.title = res.path ?? '';
     if (format === 'png-sequence') {

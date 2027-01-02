@@ -35,19 +35,26 @@ export interface GifFrame {
   indices: Uint8Array;
 }
 
-/** 拼接字节流的小工具（比一连串 push / 展开直观） */
+/**
+ * 拼接字节流的小工具（比一连串 push / 展开直观）。
+ *
+ * 必须只用 `Uint8Array`：本模块会被录制控制条**渲染进程**调用
+ * （`contextIsolation: true` / `nodeIntegration: false`），那里没有 Node 的
+ * `Buffer` 全局 —— 用 `Buffer` 会直接抛 `ReferenceError: Buffer is not defined`。
+ */
 class ByteSink {
-  private readonly chunks: Buffer[] = [];
+  private readonly chunks: Uint8Array[] = [];
   private length = 0;
 
   bytes(data: Uint8Array): void {
-    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    this.chunks.push(buf);
-    this.length += buf.length;
+    // 保留视图语义：`data` 可能带 offset / length（LZW 子块用的就是 subarray），
+    // 直接存视图、拼接时用 `set` 按视图自身范围拷贝
+    this.chunks.push(data);
+    this.length += data.length;
   }
 
   u8(value: number): void {
-    this.chunks.push(Buffer.from([value & 0xff]));
+    this.chunks.push(new Uint8Array([value & 0xff]));
     this.length += 1;
   }
 
@@ -57,11 +64,20 @@ class ByteSink {
   }
 
   ascii(text: string): void {
-    this.bytes(Buffer.from(text, 'ascii'));
+    // 与 Node `Buffer.from(text, 'ascii')` 编码一致（等价 latin1：取低 8 位）
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+    this.bytes(out);
   }
 
-  finish(): Buffer {
-    return Buffer.concat(this.chunks, this.length);
+  finish(): Uint8Array {
+    const out = new Uint8Array(this.length);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
   }
 }
 
@@ -135,7 +151,7 @@ function lzwEncode(indices: Uint8Array, minCodeSize: number): Uint8Array {
  * @param height 逻辑屏幕高度（像素）
  * @param loops  循环次数（0 = 无限循环）
  */
-export function encodeGif(width: number, height: number, palette: Palette, frames: GifFrame[], loops = 0): Buffer {
+export function encodeGif(width: number, height: number, palette: Palette, frames: GifFrame[], loops = 0): Uint8Array {
   if (width <= 0 || height <= 0) throw new Error('GIF 尺寸非法');
   if (frames.length === 0) throw new Error('GIF 没有帧');
   // 调色板长度必须与 size 严格一致：少给会让后面的块整体错位一字节，
